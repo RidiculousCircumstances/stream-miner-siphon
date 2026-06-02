@@ -1,0 +1,328 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+const (
+	SinkFile = "file"
+	SinkHTTP = "http"
+
+	DefaultMaxObjectSizeBytes = int64(1024 * 1024 * 1024)
+	DefaultSpoolMaxBytes      = int64(10 * 1024 * 1024 * 1024)
+)
+
+type Config struct {
+	ControlPlaneURL     string        `yaml:"control_plane_url"`
+	DataPlaneURL        string        `yaml:"data_plane_url"`
+	ConsumerToken       string        `yaml:"consumer_token"`
+	FeedAlias           string        `yaml:"feed_alias"`
+	DestinationAlias    string        `yaml:"destination_alias"`
+	ConsumerAlias       string        `yaml:"consumer_alias"`
+	Sink                string        `yaml:"sink"`
+	SpoolDir            string        `yaml:"spool_dir"`
+	FileDir             string        `yaml:"file_dir"`
+	HTTPSinkURL         string        `yaml:"http_sink_url"`
+	MaxObjectSizeBytes  int64         `yaml:"max_object_size_bytes"`
+	SpoolMaxBytes       int64         `yaml:"spool_max_bytes"`
+	BatchSize           int           `yaml:"batch_size"`
+	PollInterval        time.Duration `yaml:"poll_interval_sec"`
+	RetryAttempts       int           `yaml:"retry_attempts"`
+	RetryBackoff        time.Duration `yaml:"retry_backoff_sec"`
+	DrainTimeout        time.Duration `yaml:"drain_timeout_sec"`
+	ControlPlaneTimeout time.Duration `yaml:"control_plane_timeout_sec"`
+	DataPlaneTimeout    time.Duration `yaml:"data_plane_timeout_sec"`
+	HTTPSinkTimeout     time.Duration `yaml:"http_sink_timeout_sec"`
+}
+
+type fileConfig struct {
+	ControlPlaneURL        string `yaml:"control_plane_url"`
+	DataPlaneURL           string `yaml:"data_plane_url"`
+	ConsumerToken          string `yaml:"consumer_token"`
+	FeedAlias              string `yaml:"feed_alias"`
+	DestinationAlias       string `yaml:"destination_alias"`
+	ConsumerAlias          string `yaml:"consumer_alias"`
+	Sink                   string `yaml:"sink"`
+	SpoolDir               string `yaml:"spool_dir"`
+	FileDir                string `yaml:"file_dir"`
+	HTTPSinkURL            string `yaml:"http_sink_url"`
+	MaxObjectSizeBytes     *int64 `yaml:"max_object_size_bytes"`
+	SpoolMaxBytes          *int64 `yaml:"spool_max_bytes"`
+	BatchSize              *int   `yaml:"batch_size"`
+	PollIntervalSec        *int64 `yaml:"poll_interval_sec"`
+	RetryAttempts          *int   `yaml:"retry_attempts"`
+	RetryBackoffSec        *int64 `yaml:"retry_backoff_sec"`
+	DrainTimeoutSec        *int64 `yaml:"drain_timeout_sec"`
+	ControlPlaneTimeoutSec *int64 `yaml:"control_plane_timeout_sec"`
+	DataPlaneTimeoutSec    *int64 `yaml:"data_plane_timeout_sec"`
+	HTTPSinkTimeoutSec     *int64 `yaml:"http_sink_timeout_sec"`
+}
+
+func Load(path string) (Config, error) {
+	cfg := defaults()
+	if strings.TrimSpace(path) != "" {
+		if err := mergeFile(&cfg, path); err != nil {
+			return Config{}, err
+		}
+	}
+	if err := mergeEnv(&cfg); err != nil {
+		return Config{}, err
+	}
+	if err := cfg.Validate(); err != nil {
+		return Config{}, err
+	}
+	return cfg, nil
+}
+
+func defaults() Config {
+	return Config{
+		ConsumerAlias:       "unknown",
+		Sink:                SinkFile,
+		SpoolDir:            "/var/lib/stream-miner/export-consumer/spool",
+		FileDir:             "/var/lib/stream-miner/export-consumer/output",
+		MaxObjectSizeBytes:  DefaultMaxObjectSizeBytes,
+		SpoolMaxBytes:       DefaultSpoolMaxBytes,
+		BatchSize:           20,
+		PollInterval:        5 * time.Second,
+		RetryAttempts:       3,
+		RetryBackoff:        time.Second,
+		DrainTimeout:        300 * time.Second,
+		ControlPlaneTimeout: 30 * time.Second,
+		DataPlaneTimeout:    300 * time.Second,
+		HTTPSinkTimeout:     300 * time.Second,
+	}
+}
+
+func mergeFile(cfg *Config, path string) error {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("read config file: %w", err)
+	}
+	var parsed fileConfig
+	if err := yaml.Unmarshal(raw, &parsed); err != nil {
+		return fmt.Errorf("parse config file: %w", err)
+	}
+	if strings.TrimSpace(parsed.ControlPlaneURL) != "" {
+		cfg.ControlPlaneURL = strings.TrimSpace(parsed.ControlPlaneURL)
+	}
+	if strings.TrimSpace(parsed.DataPlaneURL) != "" {
+		cfg.DataPlaneURL = strings.TrimSpace(parsed.DataPlaneURL)
+	}
+	if strings.TrimSpace(parsed.ConsumerToken) != "" {
+		cfg.ConsumerToken = strings.TrimSpace(parsed.ConsumerToken)
+	}
+	if strings.TrimSpace(parsed.FeedAlias) != "" {
+		cfg.FeedAlias = strings.TrimSpace(parsed.FeedAlias)
+	}
+	if strings.TrimSpace(parsed.DestinationAlias) != "" {
+		cfg.DestinationAlias = strings.TrimSpace(parsed.DestinationAlias)
+	}
+	if strings.TrimSpace(parsed.ConsumerAlias) != "" {
+		cfg.ConsumerAlias = strings.TrimSpace(parsed.ConsumerAlias)
+	}
+	if strings.TrimSpace(parsed.Sink) != "" {
+		cfg.Sink = strings.TrimSpace(parsed.Sink)
+	}
+	if strings.TrimSpace(parsed.SpoolDir) != "" {
+		cfg.SpoolDir = strings.TrimSpace(parsed.SpoolDir)
+	}
+	if strings.TrimSpace(parsed.FileDir) != "" {
+		cfg.FileDir = strings.TrimSpace(parsed.FileDir)
+	}
+	if strings.TrimSpace(parsed.HTTPSinkURL) != "" {
+		cfg.HTTPSinkURL = strings.TrimSpace(parsed.HTTPSinkURL)
+	}
+	if parsed.MaxObjectSizeBytes != nil {
+		cfg.MaxObjectSizeBytes = *parsed.MaxObjectSizeBytes
+	}
+	if parsed.SpoolMaxBytes != nil {
+		cfg.SpoolMaxBytes = *parsed.SpoolMaxBytes
+	}
+	if parsed.BatchSize != nil {
+		cfg.BatchSize = *parsed.BatchSize
+	}
+	if parsed.PollIntervalSec != nil {
+		cfg.PollInterval = time.Duration(*parsed.PollIntervalSec) * time.Second
+	}
+	if parsed.RetryAttempts != nil {
+		cfg.RetryAttempts = *parsed.RetryAttempts
+	}
+	if parsed.RetryBackoffSec != nil {
+		cfg.RetryBackoff = time.Duration(*parsed.RetryBackoffSec) * time.Second
+	}
+	if parsed.DrainTimeoutSec != nil {
+		cfg.DrainTimeout = time.Duration(*parsed.DrainTimeoutSec) * time.Second
+	}
+	if parsed.ControlPlaneTimeoutSec != nil {
+		cfg.ControlPlaneTimeout = time.Duration(*parsed.ControlPlaneTimeoutSec) * time.Second
+	}
+	if parsed.DataPlaneTimeoutSec != nil {
+		cfg.DataPlaneTimeout = time.Duration(*parsed.DataPlaneTimeoutSec) * time.Second
+	}
+	if parsed.HTTPSinkTimeoutSec != nil {
+		cfg.HTTPSinkTimeout = time.Duration(*parsed.HTTPSinkTimeoutSec) * time.Second
+	}
+	return nil
+}
+
+func mergeEnv(cfg *Config) error {
+	envText("EXPORT_CONSUMER_CONTROL_PLANE_URL", &cfg.ControlPlaneURL)
+	envText("EXPORT_CONSUMER_DATA_PLANE_URL", &cfg.DataPlaneURL)
+	envText("EXPORT_CONSUMER_TOKEN", &cfg.ConsumerToken)
+	envText("EXPORT_CONSUMER_FEED_ALIAS", &cfg.FeedAlias)
+	envText("EXPORT_CONSUMER_DESTINATION_ALIAS", &cfg.DestinationAlias)
+	envText("EXPORT_CONSUMER_ALIAS", &cfg.ConsumerAlias)
+	envText("EXPORT_CONSUMER_SINK", &cfg.Sink)
+	envText("EXPORT_CONSUMER_SPOOL_DIR", &cfg.SpoolDir)
+	envText("EXPORT_CONSUMER_FILE_DIR", &cfg.FileDir)
+	envText("EXPORT_CONSUMER_HTTP_SINK_URL", &cfg.HTTPSinkURL)
+	if err := envInt64("EXPORT_CONSUMER_MAX_OBJECT_SIZE_BYTES", &cfg.MaxObjectSizeBytes); err != nil {
+		return err
+	}
+	if err := envInt64("EXPORT_CONSUMER_SPOOL_MAX_BYTES", &cfg.SpoolMaxBytes); err != nil {
+		return err
+	}
+	if err := envInt("EXPORT_CONSUMER_BATCH_SIZE", &cfg.BatchSize); err != nil {
+		return err
+	}
+	if err := envSeconds("EXPORT_CONSUMER_POLL_INTERVAL_SEC", &cfg.PollInterval); err != nil {
+		return err
+	}
+	if err := envInt("EXPORT_CONSUMER_RETRY_ATTEMPTS", &cfg.RetryAttempts); err != nil {
+		return err
+	}
+	if err := envSeconds("EXPORT_CONSUMER_RETRY_BACKOFF_SEC", &cfg.RetryBackoff); err != nil {
+		return err
+	}
+	if err := envSeconds("EXPORT_CONSUMER_DRAIN_TIMEOUT_SEC", &cfg.DrainTimeout); err != nil {
+		return err
+	}
+	if err := envSeconds("EXPORT_CONSUMER_CONTROL_PLANE_TIMEOUT_SEC", &cfg.ControlPlaneTimeout); err != nil {
+		return err
+	}
+	if err := envSeconds("EXPORT_CONSUMER_DATA_PLANE_TIMEOUT_SEC", &cfg.DataPlaneTimeout); err != nil {
+		return err
+	}
+	if err := envSeconds("EXPORT_CONSUMER_HTTP_SINK_TIMEOUT_SEC", &cfg.HTTPSinkTimeout); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (c Config) Validate() error {
+	var errs []error
+	requiredURL(&errs, "control_plane_url", c.ControlPlaneURL)
+	requiredURL(&errs, "data_plane_url", c.DataPlaneURL)
+	requiredText(&errs, "consumer_token", c.ConsumerToken)
+	requiredText(&errs, "feed_alias", c.FeedAlias)
+	requiredText(&errs, "destination_alias", c.DestinationAlias)
+	requiredText(&errs, "spool_dir", c.SpoolDir)
+	switch c.Sink {
+	case SinkFile:
+		requiredText(&errs, "file_dir", c.FileDir)
+	case SinkHTTP:
+		requiredURL(&errs, "http_sink_url", c.HTTPSinkURL)
+	default:
+		errs = append(errs, fmt.Errorf("sink must be %q or %q", SinkFile, SinkHTTP))
+	}
+	positiveInt64(&errs, "max_object_size_bytes", c.MaxObjectSizeBytes)
+	positiveInt64(&errs, "spool_max_bytes", c.SpoolMaxBytes)
+	positiveInt(&errs, "batch_size", c.BatchSize)
+	positiveDuration(&errs, "poll_interval", c.PollInterval)
+	positiveInt(&errs, "retry_attempts", c.RetryAttempts)
+	positiveDuration(&errs, "retry_backoff", c.RetryBackoff)
+	positiveDuration(&errs, "drain_timeout", c.DrainTimeout)
+	positiveDuration(&errs, "control_plane_timeout", c.ControlPlaneTimeout)
+	positiveDuration(&errs, "data_plane_timeout", c.DataPlaneTimeout)
+	positiveDuration(&errs, "http_sink_timeout", c.HTTPSinkTimeout)
+	return errors.Join(errs...)
+}
+
+func envText(name string, target *string) {
+	if raw := strings.TrimSpace(os.Getenv(name)); raw != "" {
+		*target = raw
+	}
+}
+
+func envInt(name string, target *int) error {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return nil
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil {
+		return fmt.Errorf("%s must be an integer", name)
+	}
+	*target = value
+	return nil
+}
+
+func envInt64(name string, target *int64) error {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return nil
+	}
+	value, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		return fmt.Errorf("%s must be an integer", name)
+	}
+	*target = value
+	return nil
+}
+
+func envSeconds(name string, target *time.Duration) error {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return nil
+	}
+	value, err := strconv.ParseFloat(raw, 64)
+	if err != nil {
+		return fmt.Errorf("%s must be seconds", name)
+	}
+	*target = time.Duration(value * float64(time.Second))
+	return nil
+}
+
+func requiredText(errs *[]error, name string, value string) {
+	if strings.TrimSpace(value) == "" {
+		*errs = append(*errs, fmt.Errorf("%s is required", name))
+	}
+}
+
+func requiredURL(errs *[]error, name string, value string) {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		*errs = append(*errs, fmt.Errorf("%s is required", name))
+		return
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		*errs = append(*errs, fmt.Errorf("%s must be an absolute URL", name))
+	}
+}
+
+func positiveInt(errs *[]error, name string, value int) {
+	if value <= 0 {
+		*errs = append(*errs, fmt.Errorf("%s must be positive", name))
+	}
+}
+
+func positiveInt64(errs *[]error, name string, value int64) {
+	if value <= 0 {
+		*errs = append(*errs, fmt.Errorf("%s must be positive", name))
+	}
+}
+
+func positiveDuration(errs *[]error, name string, value time.Duration) {
+	if value <= 0 {
+		*errs = append(*errs, fmt.Errorf("%s must be positive", name))
+	}
+}

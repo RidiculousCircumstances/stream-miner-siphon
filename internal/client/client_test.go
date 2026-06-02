@@ -1,0 +1,206 @@
+package client
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/api"
+)
+
+func TestControlPlaneSendsTokenAndClaimTokenOnTerminalUpdates(t *testing.T) {
+	var bodies []map[string]any
+	var authorizations []string
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		authorizations = append(authorizations, request.Header.Get("Authorization"))
+		bodies = append(bodies, requestBody(t, request))
+		writer.Header().Set("Content-Type", "application/json")
+		switch request.URL.Path {
+		case "/exports/consumer/deliveries/10/claim":
+			_, _ = writer.Write([]byte(`{"delivery":{"id":10,"status":"claimed","attempt_count":1},"claim_token":"claim-token"}`))
+		case "/exports/consumer/deliveries/10/ack", "/exports/consumer/deliveries/10/reject":
+			_, _ = writer.Write([]byte(`{}`))
+		default:
+			http.NotFound(writer, request)
+		}
+	}))
+	t.Cleanup(server.Close)
+	cp, err := NewControlPlane(server.URL, "consumer-token", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim, err := cp.Claim(context.Background(), 10, "warehouse-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	externalRef := "sink://orders/1"
+	if err := cp.Ack(context.Background(), 10, "warehouse-main", claim.ClaimToken, &externalRef); err != nil {
+		t.Fatal(err)
+	}
+	if err := cp.Reject(context.Background(), 10, "warehouse-main", claim.ClaimToken, "sink failed"); err != nil {
+		t.Fatal(err)
+	}
+	if claim.ClaimToken != "claim-token" {
+		t.Fatalf("unexpected claim token: %q", claim.ClaimToken)
+	}
+	for _, header := range authorizations {
+		if header != "Bearer consumer-token" {
+			t.Fatalf("unexpected Authorization header %q", header)
+		}
+	}
+	if bodies[1]["claim_token"] != "claim-token" || bodies[2]["claim_token"] != "claim-token" {
+		t.Fatalf("terminal update bodies must include claim token, got %+v", bodies)
+	}
+}
+
+func TestControlPlaneReadinessDoesNotListOrClaimDeliveries(t *testing.T) {
+	var paths []string
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		paths = append(paths, request.URL.String())
+		if request.URL.Path != "/exports/consumer/readiness" {
+			http.NotFound(writer, request)
+			return
+		}
+		if request.Header.Get("Authorization") != "Bearer consumer-token" {
+			t.Fatalf("missing consumer token")
+		}
+		writer.Header().Set("Content-Type", "application/json")
+		_, _ = writer.Write([]byte(`{"status":"ready","consumer_alias":"warehouse","destination_alias":"warehouse-main","feed_alias":"orders","subscription_active":true}`))
+	}))
+	t.Cleanup(server.Close)
+	cp, err := NewControlPlane(server.URL, "consumer-token", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readiness, err := cp.Readiness(context.Background(), "orders", "warehouse-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !readiness.SubscriptionActive || readiness.ConsumerAlias != "warehouse" {
+		t.Fatalf("unexpected readiness: %+v", readiness)
+	}
+	if len(paths) != 1 || paths[0] != "/exports/consumer/readiness?destination_alias=warehouse-main&feed_alias=orders" {
+		t.Fatalf("readiness must use only readiness endpoint, got %+v", paths)
+	}
+}
+
+func TestClientMapsRetryAfterAndReasonCode(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		writer.Header().Set("Retry-After", "17")
+		writer.Header().Set("Content-Type", "application/json")
+		writer.WriteHeader(http.StatusTooManyRequests)
+		_, _ = writer.Write([]byte(`{"detail":{"reason_code":"export_consumer_rate_limited","message":"rate limited"}}`))
+	}))
+	t.Cleanup(server.Close)
+	cp, err := NewControlPlane(server.URL, "consumer-token", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = cp.Claim(context.Background(), 10, "warehouse-main")
+	apiErr, ok := err.(APIError)
+	if !ok {
+		t.Fatalf("expected APIError, got %T %v", err, err)
+	}
+	if apiErr.StatusCode != 429 || !apiErr.Retryable || apiErr.RetryAfterSec == nil || *apiErr.RetryAfterSec != 17 {
+		t.Fatalf("unexpected API error: %+v", apiErr)
+	}
+	if apiErr.ReasonCode != "export_consumer_rate_limited" {
+		t.Fatalf("unexpected reason code: %q", apiErr.ReasonCode)
+	}
+}
+
+func TestDataPlaneSendsClaimTokenOnGrantBatchAndGrantHeadersOnStream(t *testing.T) {
+	var grantBody map[string]any
+	var streamAuthorization string
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		switch request.URL.Path {
+		case "/exports/download-grants/batch":
+			if request.Header.Get("Authorization") != "Bearer consumer-token" {
+				t.Fatalf("missing consumer token")
+			}
+			grantBody = requestBody(t, request)
+			writer.Header().Set("Content-Type", "application/json")
+			_, _ = writer.Write([]byte(`{"grants":[{"delivery_id":10,"grant":{"url":"` + serverURL(request) + `/object","headers":{"authorization":"Bearer ticket"},"expires_at":"2026-06-02T00:00:00Z","size_bytes":2,"sha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a","suggested_filename":"orders.json"}}],"errors":[]}`))
+		case "/object":
+			streamAuthorization = request.Header.Get("Authorization")
+			_, _ = writer.Write([]byte("{}"))
+		default:
+			http.NotFound(writer, request)
+		}
+	}))
+	t.Cleanup(server.Close)
+	dp, err := NewDataPlane(server.URL, "consumer-token", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grants, err := dp.DownloadGrantsBatch(
+		context.Background(),
+		"warehouse-main",
+		[]api.DownloadGrantBatchItemRequest{{DeliveryID: 10, ClaimToken: "claim-token"}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(grants.Grants) != 1 {
+		t.Fatalf("expected one grant, got %+v", grants)
+	}
+	items, ok := grantBody["items"].([]any)
+	if !ok || len(items) != 1 || items[0].(map[string]any)["claim_token"] != "claim-token" {
+		t.Fatalf("grant request must include claim token, got %+v", grantBody)
+	}
+	body, err := dp.OpenGrant(context.Background(), grants.Grants[0].Grant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer body.Close()
+	raw, err := io.ReadAll(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != "{}" || streamAuthorization != "Bearer ticket" {
+		t.Fatalf("unexpected stream response/header: body=%q auth=%q", raw, streamAuthorization)
+	}
+}
+
+func TestDataPlaneReadinessUsesReadyEndpoint(t *testing.T) {
+	var path string
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		path = request.URL.Path
+		_, _ = writer.Write([]byte(`{"status":"ready"}`))
+	}))
+	t.Cleanup(server.Close)
+	dp, err := NewDataPlane(server.URL, "consumer-token", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dp.Readiness(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if path != "/ready" {
+		t.Fatalf("expected /ready, got %q", path)
+	}
+}
+
+func requestBody(t *testing.T, request *http.Request) map[string]any {
+	t.Helper()
+	raw, err := io.ReadAll(request.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) == 0 {
+		return map[string]any{}
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	return decoded
+}
+
+func serverURL(request *http.Request) string {
+	return "http://" + request.Host
+}

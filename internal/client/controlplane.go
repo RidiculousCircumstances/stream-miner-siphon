@@ -1,0 +1,152 @@
+package client
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/api"
+)
+
+type ControlPlane struct {
+	baseURL       string
+	consumerToken string
+	client        *http.Client
+}
+
+func NewControlPlane(baseURL string, consumerToken string, timeout time.Duration) (*ControlPlane, error) {
+	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if baseURL == "" {
+		return nil, fmt.Errorf("control plane URL is required")
+	}
+	if strings.TrimSpace(consumerToken) == "" {
+		return nil, fmt.Errorf("consumer token is required")
+	}
+	return &ControlPlane{
+		baseURL:       baseURL,
+		consumerToken: strings.TrimSpace(consumerToken),
+		client:        &http.Client{Timeout: timeout},
+	}, nil
+}
+
+func (c *ControlPlane) Readiness(ctx context.Context, feedAlias string, destinationAlias string) (api.ConsumerReadiness, error) {
+	var output api.ConsumerReadiness
+	values := url.Values{}
+	values.Set("feed_alias", feedAlias)
+	values.Set("destination_alias", destinationAlias)
+	err := c.request(ctx, http.MethodGet, "/exports/consumer/readiness", values, nil, &output)
+	return output, err
+}
+
+func (c *ControlPlane) ClaimBatch(ctx context.Context, feedAlias string, destinationAlias string, limit int) (api.ClaimBatchResponse, error) {
+	var output api.ClaimBatchResponse
+	input := api.ClaimBatchRequest{
+		FeedAlias:        feedAlias,
+		DestinationAlias: destinationAlias,
+		Limit:            limit,
+	}
+	err := c.request(ctx, http.MethodPost, "/exports/consumer/deliveries/claim-batch", nil, input, &output)
+	return output, err
+}
+
+func (c *ControlPlane) Claim(ctx context.Context, deliveryID int, destinationAlias string) (api.ClaimedDelivery, error) {
+	var output api.ClaimedDelivery
+	values := url.Values{}
+	values.Set("destination_alias", destinationAlias)
+	err := c.request(
+		ctx,
+		http.MethodPost,
+		"/exports/consumer/deliveries/"+strconv.Itoa(deliveryID)+"/claim",
+		values,
+		nil,
+		&output,
+	)
+	return output, err
+}
+
+func (c *ControlPlane) Ack(ctx context.Context, deliveryID int, destinationAlias string, claimToken string, externalRef *string) error {
+	values := url.Values{}
+	values.Set("destination_alias", destinationAlias)
+	input := api.AckRequest{ClaimToken: claimToken, ExternalRef: externalRef}
+	return c.request(
+		ctx,
+		http.MethodPost,
+		"/exports/consumer/deliveries/"+strconv.Itoa(deliveryID)+"/ack",
+		values,
+		input,
+		nil,
+	)
+}
+
+func (c *ControlPlane) AckBatch(ctx context.Context, destinationAlias string, items []api.AckBatchItemRequest) (api.AckBatchResponse, error) {
+	var output api.AckBatchResponse
+	values := url.Values{}
+	values.Set("destination_alias", destinationAlias)
+	input := api.AckBatchRequest{Items: items}
+	err := c.request(ctx, http.MethodPost, "/exports/consumer/deliveries/ack-batch", values, input, &output)
+	return output, err
+}
+
+func (c *ControlPlane) Reject(ctx context.Context, deliveryID int, destinationAlias string, claimToken string, reason string) error {
+	values := url.Values{}
+	values.Set("destination_alias", destinationAlias)
+	input := api.RejectRequest{ClaimToken: claimToken, Reason: reason}
+	return c.request(
+		ctx,
+		http.MethodPost,
+		"/exports/consumer/deliveries/"+strconv.Itoa(deliveryID)+"/reject",
+		values,
+		input,
+		nil,
+	)
+}
+
+func (c *ControlPlane) request(
+	ctx context.Context,
+	method string,
+	path string,
+	query url.Values,
+	input any,
+	output any,
+) error {
+	var body *bytes.Reader
+	if input == nil {
+		body = bytes.NewReader(nil)
+	} else {
+		raw, err := json.Marshal(input)
+		if err != nil {
+			return err
+		}
+		body = bytes.NewReader(raw)
+	}
+	endpoint := c.baseURL + path
+	if len(query) > 0 {
+		endpoint += "?" + query.Encode()
+	}
+	request, err := http.NewRequestWithContext(ctx, method, endpoint, body)
+	if err != nil {
+		return err
+	}
+	request.Header.Set("Authorization", "Bearer "+c.consumerToken)
+	if input != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	response, err := c.client.Do(request)
+	if err != nil {
+		return err
+	}
+	if err := errorFromResponse(response); err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if output == nil {
+		return nil
+	}
+	return json.NewDecoder(response.Body).Decode(output)
+}
