@@ -35,6 +35,44 @@ func NewControlPlane(baseURL string, consumerToken string, timeout time.Duration
 	}, nil
 }
 
+func NewBootstrapControlPlane(baseURL string, timeout time.Duration) (*ControlPlane, error) {
+	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if baseURL == "" {
+		return nil, fmt.Errorf("control plane URL is required")
+	}
+	return &ControlPlane{
+		baseURL: baseURL,
+		client:  &http.Client{Timeout: timeout},
+	}, nil
+}
+
+func (c *ControlPlane) EnrollNode(
+	ctx context.Context,
+	enrollmentToken string,
+	metadata map[string]string,
+) (api.NodeEnrollResponse, error) {
+	var output api.NodeEnrollResponse
+	input := api.NodeEnrollRequest{
+		EnrollmentToken: strings.TrimSpace(enrollmentToken),
+		Metadata:        metadata,
+	}
+	err := c.request(ctx, http.MethodPost, "/exports/consumer/nodes/enroll", nil, input, &output)
+	return output, err
+}
+
+func (c *ControlPlane) NodeConfig(ctx context.Context) (api.NodeRuntimeConfigResponse, error) {
+	var output api.NodeRuntimeConfigResponse
+	err := c.request(ctx, http.MethodGet, "/exports/consumer/nodes/config", nil, nil, &output)
+	return output, err
+}
+
+func (c *ControlPlane) Heartbeat(ctx context.Context, metadata map[string]string) (api.ConsumerNode, error) {
+	var output api.ConsumerNode
+	input := api.NodeHeartbeatRequest{Metadata: metadata}
+	err := c.request(ctx, http.MethodPost, "/exports/consumer/nodes/heartbeat", nil, input, &output)
+	return output, err
+}
+
 func (c *ControlPlane) Readiness(ctx context.Context, feedAlias string, destinationAlias string) (api.ConsumerReadiness, error) {
 	var output api.ConsumerReadiness
 	values := url.Values{}
@@ -133,7 +171,9 @@ func (c *ControlPlane) request(
 	if err != nil {
 		return err
 	}
-	request.Header.Set("Authorization", "Bearer "+c.consumerToken)
+	if c.consumerToken != "" {
+		request.Header.Set("Authorization", "Bearer "+c.consumerToken)
+	}
 	if input != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}

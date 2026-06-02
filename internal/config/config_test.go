@@ -4,6 +4,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
+
+	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/api"
 )
 
 func TestLoadUsesFileAndEnvOverride(t *testing.T) {
@@ -49,12 +52,70 @@ func TestLoadRejectsInvalidScalar(t *testing.T) {
 	}
 }
 
+func TestApplyRemoteConfigKeepsLocalSinkEndpoint(t *testing.T) {
+	local := Config{
+		ControlPlaneURL: "https://cp.example.com",
+		SpoolDir:        "/tmp/spool",
+		FileDir:         "/tmp/output",
+		HTTPSinkURL:     "https://local-sink.example.com/datasets",
+		StatePath:       "/tmp/state.json",
+	}
+	runtime := api.NodeRuntimeConfigResponse{
+		ConsumerAlias:    "warehouse",
+		DestinationAlias: "main",
+		FeedAlias:        "orders",
+		ConfigVersion:    2,
+		Config: api.NodeConfig{
+			DataPlaneURL:           "https://dp.example.com",
+			Sink:                   SinkHTTP,
+			MaxObjectSizeBytes:     100,
+			SpoolMaxBytes:          1000,
+			BatchSize:              5,
+			PollIntervalSec:        2,
+			RetryAttempts:          3,
+			RetryBackoffSec:        1,
+			DrainTimeoutSec:        30,
+			ControlPlaneTimeoutSec: 5,
+			DataPlaneTimeoutSec:    10,
+			HTTPSinkTimeoutSec:     11,
+			RefreshAfterSec:        60,
+		},
+	}
+	cfg, err := ApplyRemoteConfig(local, "runtime-token", runtime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ConsumerToken != "runtime-token" || cfg.FeedAlias != "orders" || cfg.DestinationAlias != "main" {
+		t.Fatalf("remote route/token was not applied: %+v", cfg)
+	}
+	if cfg.HTTPSinkURL != "https://local-sink.example.com/datasets" {
+		t.Fatalf("remote config must not replace local sink URL, got %q", cfg.HTTPSinkURL)
+	}
+	if cfg.PollInterval != 2*time.Second || cfg.RefreshAfter != 60*time.Second {
+		t.Fatalf("remote timings were not applied: poll=%s refresh=%s", cfg.PollInterval, cfg.RefreshAfter)
+	}
+}
+
+func TestValidateEnrollmentRequiresBootstrapTokenOnly(t *testing.T) {
+	cfg := Config{
+		ControlPlaneURL:     "https://cp.example.com",
+		EnrollmentToken:     "enroll-token",
+		StatePath:           filepath.Join(t.TempDir(), "node-state.json"),
+		ControlPlaneTimeout: time.Second,
+	}
+	if err := cfg.ValidateEnrollment(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func clearEnv(t *testing.T) {
 	t.Helper()
 	names := []string{
 		"EXPORT_CONSUMER_CONTROL_PLANE_URL",
 		"EXPORT_CONSUMER_DATA_PLANE_URL",
 		"EXPORT_CONSUMER_TOKEN",
+		"EXPORT_CONSUMER_ENROLLMENT_TOKEN",
+		"EXPORT_CONSUMER_STATE_PATH",
 		"EXPORT_CONSUMER_FEED_ALIAS",
 		"EXPORT_CONSUMER_DESTINATION_ALIAS",
 		"EXPORT_CONSUMER_ALIAS",

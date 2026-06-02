@@ -2,6 +2,59 @@ package api
 
 import "time"
 
+type NodeConfig struct {
+	DataPlaneURL           string  `json:"data_plane_url"`
+	Sink                   string  `json:"sink"`
+	HTTPSinkURL            *string `json:"http_sink_url"`
+	MaxObjectSizeBytes     int64   `json:"max_object_size_bytes"`
+	SpoolMaxBytes          int64   `json:"spool_max_bytes"`
+	BatchSize              int     `json:"batch_size"`
+	PollIntervalSec        float64 `json:"poll_interval_sec"`
+	RetryAttempts          int     `json:"retry_attempts"`
+	RetryBackoffSec        float64 `json:"retry_backoff_sec"`
+	DrainTimeoutSec        float64 `json:"drain_timeout_sec"`
+	ControlPlaneTimeoutSec float64 `json:"control_plane_timeout_sec"`
+	DataPlaneTimeoutSec    float64 `json:"data_plane_timeout_sec"`
+	HTTPSinkTimeoutSec     float64 `json:"http_sink_timeout_sec"`
+	RefreshAfterSec        int     `json:"refresh_after_sec"`
+}
+
+type ConsumerNode struct {
+	ID               int        `json:"id"`
+	ConsumerAlias    string     `json:"consumer_alias"`
+	DestinationAlias string     `json:"destination_alias"`
+	FeedAlias        string     `json:"feed_alias"`
+	Alias            string     `json:"alias"`
+	Status           string     `json:"status"`
+	ConfigVersion    int        `json:"config_version"`
+	Config           NodeConfig `json:"config"`
+}
+
+type NodeEnrollRequest struct {
+	EnrollmentToken string            `json:"enrollment_token"`
+	Metadata        map[string]string `json:"metadata"`
+}
+
+type NodeEnrollResponse struct {
+	Node   ConsumerNode `json:"node"`
+	Token  string       `json:"token"`
+	Config NodeConfig   `json:"config"`
+}
+
+type NodeRuntimeConfigResponse struct {
+	Node             ConsumerNode `json:"node"`
+	ConsumerAlias    string       `json:"consumer_alias"`
+	DestinationAlias string       `json:"destination_alias"`
+	FeedAlias        string       `json:"feed_alias"`
+	ConfigVersion    int          `json:"config_version"`
+	RefreshAfterSec  int          `json:"refresh_after_sec"`
+	Config           NodeConfig   `json:"config"`
+}
+
+type NodeHeartbeatRequest struct {
+	Metadata map[string]string `json:"metadata"`
+}
+
 type Delivery struct {
 	ID           int    `json:"id"`
 	DatasetID    *int   `json:"dataset_id"`

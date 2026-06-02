@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/api"
 	"gopkg.in/yaml.v3"
 )
 
@@ -24,6 +25,8 @@ type Config struct {
 	ControlPlaneURL     string        `yaml:"control_plane_url"`
 	DataPlaneURL        string        `yaml:"data_plane_url"`
 	ConsumerToken       string        `yaml:"consumer_token"`
+	EnrollmentToken     string        `yaml:"enrollment_token"`
+	StatePath           string        `yaml:"state_path"`
 	FeedAlias           string        `yaml:"feed_alias"`
 	DestinationAlias    string        `yaml:"destination_alias"`
 	ConsumerAlias       string        `yaml:"consumer_alias"`
@@ -41,12 +44,15 @@ type Config struct {
 	ControlPlaneTimeout time.Duration `yaml:"control_plane_timeout_sec"`
 	DataPlaneTimeout    time.Duration `yaml:"data_plane_timeout_sec"`
 	HTTPSinkTimeout     time.Duration `yaml:"http_sink_timeout_sec"`
+	RefreshAfter        time.Duration `yaml:"refresh_after_sec"`
 }
 
 type fileConfig struct {
 	ControlPlaneURL        string `yaml:"control_plane_url"`
 	DataPlaneURL           string `yaml:"data_plane_url"`
 	ConsumerToken          string `yaml:"consumer_token"`
+	EnrollmentToken        string `yaml:"enrollment_token"`
+	StatePath              string `yaml:"state_path"`
 	FeedAlias              string `yaml:"feed_alias"`
 	DestinationAlias       string `yaml:"destination_alias"`
 	ConsumerAlias          string `yaml:"consumer_alias"`
@@ -64,9 +70,26 @@ type fileConfig struct {
 	ControlPlaneTimeoutSec *int64 `yaml:"control_plane_timeout_sec"`
 	DataPlaneTimeoutSec    *int64 `yaml:"data_plane_timeout_sec"`
 	HTTPSinkTimeoutSec     *int64 `yaml:"http_sink_timeout_sec"`
+	RefreshAfterSec        *int64 `yaml:"refresh_after_sec"`
 }
 
 func Load(path string) (Config, error) {
+	cfg, err := LoadLocal(path)
+	if err != nil {
+		return Config{}, err
+	}
+	if err := cfg.Validate(); err != nil {
+		return Config{}, err
+	}
+	positiveRefresh := []error{}
+	positiveDuration(&positiveRefresh, "refresh_after", cfg.RefreshAfter)
+	if err := errors.Join(positiveRefresh...); err != nil {
+		return Config{}, err
+	}
+	return cfg, nil
+}
+
+func LoadLocal(path string) (Config, error) {
 	cfg := defaults()
 	if strings.TrimSpace(path) != "" {
 		if err := mergeFile(&cfg, path); err != nil {
@@ -76,15 +99,13 @@ func Load(path string) (Config, error) {
 	if err := mergeEnv(&cfg); err != nil {
 		return Config{}, err
 	}
-	if err := cfg.Validate(); err != nil {
-		return Config{}, err
-	}
 	return cfg, nil
 }
 
 func defaults() Config {
 	return Config{
 		ConsumerAlias:       "unknown",
+		StatePath:           "/var/lib/stream-miner/export-consumer/node-state.json",
 		Sink:                SinkFile,
 		SpoolDir:            "/var/lib/stream-miner/export-consumer/spool",
 		FileDir:             "/var/lib/stream-miner/export-consumer/output",
@@ -98,6 +119,7 @@ func defaults() Config {
 		ControlPlaneTimeout: 30 * time.Second,
 		DataPlaneTimeout:    300 * time.Second,
 		HTTPSinkTimeout:     300 * time.Second,
+		RefreshAfter:        60 * time.Second,
 	}
 }
 
@@ -118,6 +140,12 @@ func mergeFile(cfg *Config, path string) error {
 	}
 	if strings.TrimSpace(parsed.ConsumerToken) != "" {
 		cfg.ConsumerToken = strings.TrimSpace(parsed.ConsumerToken)
+	}
+	if strings.TrimSpace(parsed.EnrollmentToken) != "" {
+		cfg.EnrollmentToken = strings.TrimSpace(parsed.EnrollmentToken)
+	}
+	if strings.TrimSpace(parsed.StatePath) != "" {
+		cfg.StatePath = strings.TrimSpace(parsed.StatePath)
 	}
 	if strings.TrimSpace(parsed.FeedAlias) != "" {
 		cfg.FeedAlias = strings.TrimSpace(parsed.FeedAlias)
@@ -170,6 +198,9 @@ func mergeFile(cfg *Config, path string) error {
 	if parsed.HTTPSinkTimeoutSec != nil {
 		cfg.HTTPSinkTimeout = time.Duration(*parsed.HTTPSinkTimeoutSec) * time.Second
 	}
+	if parsed.RefreshAfterSec != nil {
+		cfg.RefreshAfter = time.Duration(*parsed.RefreshAfterSec) * time.Second
+	}
 	return nil
 }
 
@@ -177,6 +208,8 @@ func mergeEnv(cfg *Config) error {
 	envText("EXPORT_CONSUMER_CONTROL_PLANE_URL", &cfg.ControlPlaneURL)
 	envText("EXPORT_CONSUMER_DATA_PLANE_URL", &cfg.DataPlaneURL)
 	envText("EXPORT_CONSUMER_TOKEN", &cfg.ConsumerToken)
+	envText("EXPORT_CONSUMER_ENROLLMENT_TOKEN", &cfg.EnrollmentToken)
+	envText("EXPORT_CONSUMER_STATE_PATH", &cfg.StatePath)
 	envText("EXPORT_CONSUMER_FEED_ALIAS", &cfg.FeedAlias)
 	envText("EXPORT_CONSUMER_DESTINATION_ALIAS", &cfg.DestinationAlias)
 	envText("EXPORT_CONSUMER_ALIAS", &cfg.ConsumerAlias)
@@ -214,36 +247,89 @@ func mergeEnv(cfg *Config) error {
 	if err := envSeconds("EXPORT_CONSUMER_HTTP_SINK_TIMEOUT_SEC", &cfg.HTTPSinkTimeout); err != nil {
 		return err
 	}
+	if err := envSeconds("EXPORT_CONSUMER_REFRESH_AFTER_SEC", &cfg.RefreshAfter); err != nil {
+		return err
+	}
 	return nil
 }
 
 func (c Config) Validate() error {
 	var errs []error
+	c.validateRuntime(&errs)
+	return errors.Join(errs...)
+}
+
+func (c Config) ValidateEnrollment() error {
+	var errs []error
 	requiredURL(&errs, "control_plane_url", c.ControlPlaneURL)
-	requiredURL(&errs, "data_plane_url", c.DataPlaneURL)
-	requiredText(&errs, "consumer_token", c.ConsumerToken)
-	requiredText(&errs, "feed_alias", c.FeedAlias)
-	requiredText(&errs, "destination_alias", c.DestinationAlias)
-	requiredText(&errs, "spool_dir", c.SpoolDir)
+	requiredText(&errs, "enrollment_token", c.EnrollmentToken)
+	requiredText(&errs, "state_path", c.StatePath)
+	positiveDuration(&errs, "control_plane_timeout", c.ControlPlaneTimeout)
+	return errors.Join(errs...)
+}
+
+func (c Config) HasRuntimeConfig() bool {
+	return strings.TrimSpace(c.ControlPlaneURL) != "" &&
+		strings.TrimSpace(c.DataPlaneURL) != "" &&
+		strings.TrimSpace(c.ConsumerToken) != "" &&
+		strings.TrimSpace(c.FeedAlias) != "" &&
+		strings.TrimSpace(c.DestinationAlias) != ""
+}
+
+func ApplyRemoteConfig(local Config, runtimeToken string, runtime api.NodeRuntimeConfigResponse) (Config, error) {
+	cfg := local
+	cfg.ConsumerToken = strings.TrimSpace(runtimeToken)
+	cfg.ConsumerAlias = strings.TrimSpace(runtime.ConsumerAlias)
+	cfg.FeedAlias = strings.TrimSpace(runtime.FeedAlias)
+	cfg.DestinationAlias = strings.TrimSpace(runtime.DestinationAlias)
+	applyNodeConfig(&cfg, runtime.Config)
+	if err := cfg.Validate(); err != nil {
+		return Config{}, err
+	}
+	return cfg, nil
+}
+
+func applyNodeConfig(cfg *Config, nodeConfig api.NodeConfig) {
+	cfg.DataPlaneURL = strings.TrimSpace(nodeConfig.DataPlaneURL)
+	cfg.Sink = strings.TrimSpace(nodeConfig.Sink)
+	cfg.MaxObjectSizeBytes = nodeConfig.MaxObjectSizeBytes
+	cfg.SpoolMaxBytes = nodeConfig.SpoolMaxBytes
+	cfg.BatchSize = nodeConfig.BatchSize
+	cfg.PollInterval = durationFromSeconds(nodeConfig.PollIntervalSec)
+	cfg.RetryAttempts = nodeConfig.RetryAttempts
+	cfg.RetryBackoff = durationFromSeconds(nodeConfig.RetryBackoffSec)
+	cfg.DrainTimeout = durationFromSeconds(nodeConfig.DrainTimeoutSec)
+	cfg.ControlPlaneTimeout = durationFromSeconds(nodeConfig.ControlPlaneTimeoutSec)
+	cfg.DataPlaneTimeout = durationFromSeconds(nodeConfig.DataPlaneTimeoutSec)
+	cfg.HTTPSinkTimeout = durationFromSeconds(nodeConfig.HTTPSinkTimeoutSec)
+	cfg.RefreshAfter = time.Duration(nodeConfig.RefreshAfterSec) * time.Second
+}
+
+func (c Config) validateRuntime(errs *[]error) {
+	requiredURL(errs, "control_plane_url", c.ControlPlaneURL)
+	requiredURL(errs, "data_plane_url", c.DataPlaneURL)
+	requiredText(errs, "consumer_token", c.ConsumerToken)
+	requiredText(errs, "feed_alias", c.FeedAlias)
+	requiredText(errs, "destination_alias", c.DestinationAlias)
+	requiredText(errs, "spool_dir", c.SpoolDir)
 	switch c.Sink {
 	case SinkFile:
-		requiredText(&errs, "file_dir", c.FileDir)
+		requiredText(errs, "file_dir", c.FileDir)
 	case SinkHTTP:
-		requiredURL(&errs, "http_sink_url", c.HTTPSinkURL)
+		requiredURL(errs, "http_sink_url", c.HTTPSinkURL)
 	default:
-		errs = append(errs, fmt.Errorf("sink must be %q or %q", SinkFile, SinkHTTP))
+		*errs = append(*errs, fmt.Errorf("sink must be %q or %q", SinkFile, SinkHTTP))
 	}
-	positiveInt64(&errs, "max_object_size_bytes", c.MaxObjectSizeBytes)
-	positiveInt64(&errs, "spool_max_bytes", c.SpoolMaxBytes)
-	positiveInt(&errs, "batch_size", c.BatchSize)
-	positiveDuration(&errs, "poll_interval", c.PollInterval)
-	positiveInt(&errs, "retry_attempts", c.RetryAttempts)
-	positiveDuration(&errs, "retry_backoff", c.RetryBackoff)
-	positiveDuration(&errs, "drain_timeout", c.DrainTimeout)
-	positiveDuration(&errs, "control_plane_timeout", c.ControlPlaneTimeout)
-	positiveDuration(&errs, "data_plane_timeout", c.DataPlaneTimeout)
-	positiveDuration(&errs, "http_sink_timeout", c.HTTPSinkTimeout)
-	return errors.Join(errs...)
+	positiveInt64(errs, "max_object_size_bytes", c.MaxObjectSizeBytes)
+	positiveInt64(errs, "spool_max_bytes", c.SpoolMaxBytes)
+	positiveInt(errs, "batch_size", c.BatchSize)
+	positiveDuration(errs, "poll_interval", c.PollInterval)
+	positiveInt(errs, "retry_attempts", c.RetryAttempts)
+	positiveDuration(errs, "retry_backoff", c.RetryBackoff)
+	positiveDuration(errs, "drain_timeout", c.DrainTimeout)
+	positiveDuration(errs, "control_plane_timeout", c.ControlPlaneTimeout)
+	positiveDuration(errs, "data_plane_timeout", c.DataPlaneTimeout)
+	positiveDuration(errs, "http_sink_timeout", c.HTTPSinkTimeout)
 }
 
 func envText(name string, target *string) {
@@ -289,6 +375,10 @@ func envSeconds(name string, target *time.Duration) error {
 	}
 	*target = time.Duration(value * float64(time.Second))
 	return nil
+}
+
+func durationFromSeconds(value float64) time.Duration {
+	return time.Duration(value * float64(time.Second))
 }
 
 func requiredText(errs *[]error, name string, value string) {

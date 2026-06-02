@@ -51,6 +51,27 @@ func TestNewCleansAbandonedTemporaryPayloads(t *testing.T) {
 	}
 }
 
+func TestNewCleansAbandonedVerifiedPayloads(t *testing.T) {
+	root := t.TempDir()
+	leftover := filepath.Join(root, "delivery-12-abcdef0123456789.payload")
+	journal := filepath.Join(root, pendingAckDBFilename)
+	if err := os.WriteFile(leftover, []byte("verified-payload"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(journal, []byte("journal"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(root, 1024, 2048); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(leftover); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected abandoned verified payload cleanup, got %v", err)
+	}
+	if _, err := os.Stat(journal); err != nil {
+		t.Fatalf("pending ack journal must not be removed: %v", err)
+	}
+}
+
 func TestDownloadRejectsChecksumMismatch(t *testing.T) {
 	payload := []byte("payload")
 	grant := grantFor(payload)

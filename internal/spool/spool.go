@@ -16,6 +16,7 @@ import (
 )
 
 const pendingAckDBFilename = "pending-ack.sqlite3"
+const verifiedPayloadGlob = "delivery-*-*.payload"
 
 type CapacityError struct {
 	Message string
@@ -58,6 +59,9 @@ func New(rootDir string, maxObjectSizeBytes int64, maxSpoolBytes int64) (*Spool,
 		return nil, err
 	}
 	if err := cleanupTemporaryPayloads(rootDir); err != nil {
+		return nil, err
+	}
+	if err := cleanupVerifiedPayloads(rootDir); err != nil {
 		return nil, err
 	}
 	size, err := directorySize(rootDir)
@@ -193,6 +197,19 @@ func (s *Spool) ensureCapacity(expectedSize int64) error {
 
 func cleanupTemporaryPayloads(rootDir string) error {
 	entries, err := filepath.Glob(filepath.Join(rootDir, ".delivery-*.tmp"))
+	if err != nil {
+		return err
+	}
+	for _, path := range entries {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
+func cleanupVerifiedPayloads(rootDir string) error {
+	entries, err := filepath.Glob(filepath.Join(rootDir, verifiedPayloadGlob))
 	if err != nil {
 		return err
 	}

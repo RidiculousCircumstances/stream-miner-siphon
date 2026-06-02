@@ -10,7 +10,9 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
+	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/api"
 	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/client"
 	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/config"
 	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/install"
@@ -19,6 +21,7 @@ import (
 	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/readiness"
 	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/sink"
 	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/spool"
+	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/state"
 )
 
 var version = "0.1.0-dev"
@@ -51,6 +54,8 @@ func run(args []string) error {
 	}
 
 	switch command {
+	case "enroll":
+		return runEnroll(*configPath)
 	case "run":
 		return runNode(*configPath, false)
 	case "once":
@@ -73,30 +78,45 @@ func run(args []string) error {
 }
 
 func runNode(configPath string, once bool) error {
-	cfg, err := config.Load(configPath)
-	if err != nil {
-		return err
-	}
-	cp, dp, spooler, journal, writer, err := buildDependencies(cfg)
+	local, err := config.LoadLocal(configPath)
 	if err != nil {
 		return err
 	}
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
-	consumer, err := node.New(cfg, cp, dp, writer, spooler, journal, logger)
-	if err != nil {
-		return err
-	}
-	defer consumer.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	if once {
-		result, err := consumer.RunOnce(ctx)
+		cfg, _, err := resolveRuntimeConfig(ctx, local)
+		if err != nil {
+			return err
+		}
+		runner, err := buildRunner(cfg, logger)
+		if err != nil {
+			return err
+		}
+		defer runner.Close()
+		result, err := runner.node.RunOnce(ctx)
 		if err != nil {
 			return err
 		}
 		return json.NewEncoder(os.Stdout).Encode(result)
 	}
-	err = consumer.RunForever(ctx)
+	if local.HasRuntimeConfig() {
+		if err := local.Validate(); err != nil {
+			return err
+		}
+		runner, err := buildRunner(local, logger)
+		if err != nil {
+			return err
+		}
+		defer runner.Close()
+		err = runner.node.RunForever(ctx)
+		if err == context.Canceled {
+			return nil
+		}
+		return err
+	}
+	err = runManagedForever(ctx, local, logger)
 	if err == context.Canceled {
 		return nil
 	}
@@ -104,7 +124,11 @@ func runNode(configPath string, once bool) error {
 }
 
 func runReadiness(configPath string, machineReadable bool) error {
-	cfg, err := config.Load(configPath)
+	local, err := config.LoadLocal(configPath)
+	if err != nil {
+		return err
+	}
+	cfg, _, err := resolveRuntimeConfig(context.Background(), local)
 	if err != nil {
 		return err
 	}
@@ -129,6 +153,212 @@ func runReadiness(configPath string, machineReadable bool) error {
 		}
 	}
 	return checkErr
+}
+
+func runEnroll(configPath string) error {
+	cfg, err := config.LoadLocal(configPath)
+	if err != nil {
+		return err
+	}
+	if err := cfg.ValidateEnrollment(); err != nil {
+		return err
+	}
+	cp, err := client.NewBootstrapControlPlane(cfg.ControlPlaneURL, cfg.ControlPlaneTimeout)
+	if err != nil {
+		return err
+	}
+	result, err := cp.EnrollNode(context.Background(), cfg.EnrollmentToken, nodeMetadata())
+	if err != nil {
+		return err
+	}
+	runtime := api.NodeRuntimeConfigResponse{
+		Node:             result.Node,
+		ConsumerAlias:    result.Node.ConsumerAlias,
+		DestinationAlias: result.Node.DestinationAlias,
+		FeedAlias:        result.Node.FeedAlias,
+		ConfigVersion:    result.Node.ConfigVersion,
+		RefreshAfterSec:  result.Config.RefreshAfterSec,
+		Config:           result.Config,
+	}
+	if _, err := config.ApplyRemoteConfig(cfg, result.Token, runtime); err != nil {
+		return err
+	}
+	nodeState := stateFromRuntime(runtime, result.Token)
+	if err := state.Save(cfg.StatePath, nodeState); err != nil {
+		return err
+	}
+	return json.NewEncoder(os.Stdout).Encode(map[string]any{
+		"status":          "enrolled",
+		"node_id":         nodeState.NodeID,
+		"node_alias":      nodeState.NodeAlias,
+		"consumer_alias":  nodeState.ConsumerAlias,
+		"destination":     nodeState.Destination,
+		"feed_alias":      nodeState.FeedAlias,
+		"config_version":  nodeState.ConfigVersion,
+		"state_path":      cfg.StatePath,
+		"runtime_token":   "saved",
+		"refresh_after_s": int(runtime.RefreshAfterSec),
+	})
+}
+
+type activeRunner struct {
+	cfg  config.Config
+	node *node.Node
+}
+
+func (r *activeRunner) Close() error {
+	if r == nil || r.node == nil {
+		return nil
+	}
+	return r.node.Close()
+}
+
+func buildRunner(cfg config.Config, logger *slog.Logger) (*activeRunner, error) {
+	cp, dp, spooler, journal, writer, err := buildDependencies(cfg)
+	if err != nil {
+		return nil, err
+	}
+	consumer, err := node.New(cfg, cp, dp, writer, spooler, journal, logger)
+	if err != nil {
+		_ = writer.Close()
+		_ = journal.Close()
+		return nil, err
+	}
+	return &activeRunner{cfg: cfg, node: consumer}, nil
+}
+
+func runManagedForever(ctx context.Context, local config.Config, logger *slog.Logger) error {
+	var runner *activeRunner
+	var currentVersion int
+	nextRefresh := time.Time{}
+	defer func() {
+		_ = runner.Close()
+	}()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+		if runner == nil || time.Now().UTC().After(nextRefresh) {
+			cfg, nodeState, err := resolveRuntimeConfig(ctx, local)
+			if err != nil {
+				return err
+			}
+			if runner == nil || nodeState.ConfigVersion != currentVersion {
+				_ = runner.Close()
+				runner, err = buildRunner(cfg, logger)
+				if err != nil {
+					return err
+				}
+				currentVersion = nodeState.ConfigVersion
+			}
+			nextRefresh = time.Now().UTC().Add(cfg.RefreshAfter)
+			if err := heartbeat(ctx, cfg); err != nil {
+				logger.Warn("export consumer node heartbeat failed", "error", err)
+			}
+		}
+		result, err := runner.node.RunOnce(ctx)
+		if err != nil {
+			return err
+		}
+		delay := loopDelay(runner.cfg, result)
+		if delay > 0 {
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
+		}
+	}
+}
+
+func resolveRuntimeConfig(ctx context.Context, local config.Config) (config.Config, state.NodeState, error) {
+	if local.HasRuntimeConfig() {
+		if err := local.Validate(); err != nil {
+			return config.Config{}, state.NodeState{}, err
+		}
+		return local, state.NodeState{}, nil
+	}
+	if strings.TrimSpace(local.ControlPlaneURL) == "" {
+		return config.Config{}, state.NodeState{}, fmt.Errorf("control_plane_url is required")
+	}
+	nodeState, err := state.Load(local.StatePath)
+	if err != nil {
+		if state.IsNotFound(err) {
+			return config.Config{}, state.NodeState{}, fmt.Errorf("node is not enrolled; run enroll first")
+		}
+		return config.Config{}, state.NodeState{}, err
+	}
+	cp, err := client.NewControlPlane(local.ControlPlaneURL, nodeState.RuntimeToken, local.ControlPlaneTimeout)
+	if err != nil {
+		return config.Config{}, state.NodeState{}, err
+	}
+	runtime, err := cp.NodeConfig(ctx)
+	if err != nil {
+		return config.Config{}, state.NodeState{}, err
+	}
+	cfg, err := config.ApplyRemoteConfig(local, nodeState.RuntimeToken, runtime)
+	if err != nil {
+		return config.Config{}, state.NodeState{}, err
+	}
+	nextState := stateFromRuntime(runtime, nodeState.RuntimeToken)
+	if nodeStateChanged(nodeState, nextState) {
+		if err := state.Save(local.StatePath, nextState); err != nil {
+			return config.Config{}, state.NodeState{}, err
+		}
+	}
+	return cfg, nextState, nil
+}
+
+func heartbeat(ctx context.Context, cfg config.Config) error {
+	cp, err := client.NewControlPlane(cfg.ControlPlaneURL, cfg.ConsumerToken, cfg.ControlPlaneTimeout)
+	if err != nil {
+		return err
+	}
+	_, err = cp.Heartbeat(ctx, nodeMetadata())
+	return err
+}
+
+func loopDelay(cfg config.Config, result node.RunOnceResult) time.Duration {
+	if result.RetryAfterSec != nil && *result.RetryAfterSec > 0 {
+		return time.Duration(*result.RetryAfterSec) * time.Second
+	}
+	if result.Progressed == 0 {
+		return cfg.PollInterval
+	}
+	return 0
+}
+
+func stateFromRuntime(runtime api.NodeRuntimeConfigResponse, token string) state.NodeState {
+	return state.NodeState{
+		NodeID:        runtime.Node.ID,
+		NodeAlias:     runtime.Node.Alias,
+		ConsumerAlias: runtime.ConsumerAlias,
+		Destination:   runtime.DestinationAlias,
+		FeedAlias:     runtime.FeedAlias,
+		RuntimeToken:  token,
+		ConfigVersion: runtime.ConfigVersion,
+	}
+}
+
+func nodeStateChanged(left state.NodeState, right state.NodeState) bool {
+	return left.NodeID != right.NodeID ||
+		left.NodeAlias != right.NodeAlias ||
+		left.ConsumerAlias != right.ConsumerAlias ||
+		left.Destination != right.Destination ||
+		left.FeedAlias != right.FeedAlias ||
+		left.RuntimeToken != right.RuntimeToken ||
+		left.ConfigVersion != right.ConfigVersion
+}
+
+func nodeMetadata() map[string]string {
+	return map[string]string{
+		"runtime": "go",
+		"version": version,
+	}
 }
 
 func runInstallSystemd(args []string) error {
@@ -209,6 +439,7 @@ func (c readinessControlPlane) Readiness(ctx context.Context, feedAlias string, 
 func printHelp() {
 	fmt.Println(strings.TrimSpace(`
 Usage:
+  stream-miner-export-consumer [--config node.yaml] enroll
   stream-miner-export-consumer [--config node.yaml] run
   stream-miner-export-consumer [--config node.yaml] once
   stream-miner-export-consumer [--config node.yaml] readiness-check

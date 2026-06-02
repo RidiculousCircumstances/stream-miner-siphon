@@ -13,12 +13,17 @@ Control Plane consumer API and Export Data Plane API.
 
 ## Support Shape
 
-V1 is a local-config node:
+V1 is a Control Plane managed node:
 
-- no Control Plane enrollment API;
-- no remote config issuance;
-- local env/config file owns node settings;
-- official support target is Linux amd64/arm64.
+- Control Plane issues a one-time enrollment token for one consumer
+  destination and one feed.
+- `stream-miner-export-consumer enroll` exchanges that token for a node runtime
+  token and saves it in a local state file.
+- `run`, `once`, `readiness-check`, and `doctor` load the local state, fetch
+  node runtime config from Control Plane, and periodically refresh it by
+  `config_version`.
+- Local paths and sink endpoints remain local node configuration.
+- Official support target is Linux amd64/arm64.
 
 macOS and Windows binaries can be built for local experiments, but Linux is the
 deployment target for the first release line.
@@ -63,6 +68,7 @@ The service starts only after `readiness-check` succeeds.
 ## Commands
 
 ```bash
+stream-miner-export-consumer enroll
 stream-miner-export-consumer run
 stream-miner-export-consumer once
 stream-miner-export-consumer readiness-check
@@ -85,14 +91,23 @@ Env vars override the config file.
 
 ```bash
 EXPORT_CONSUMER_CONTROL_PLANE_URL=https://control-plane.example.com
-EXPORT_CONSUMER_DATA_PLANE_URL=https://export-data-plane.example.com
-EXPORT_CONSUMER_TOKEN=<raw-export-consumer-token>
-EXPORT_CONSUMER_FEED_ALIAS=orders
-EXPORT_CONSUMER_DESTINATION_ALIAS=warehouse-main
+EXPORT_CONSUMER_ENROLLMENT_TOKEN=<one-time-node-enrollment-token>
+EXPORT_CONSUMER_STATE_PATH=/var/lib/stream-miner/export-consumer/node-state.json
 EXPORT_CONSUMER_SINK=file
 EXPORT_CONSUMER_SPOOL_DIR=/var/lib/stream-miner/export-consumer/spool
 EXPORT_CONSUMER_FILE_DIR=/var/lib/stream-miner/export-consumer/output
 ```
+
+Run enrollment once before starting the service:
+
+```bash
+stream-miner-export-consumer --config /etc/stream-miner/export-consumer.yaml enroll
+```
+
+After enrollment, keep `EXPORT_CONSUMER_CONTROL_PLANE_URL`,
+`EXPORT_CONSUMER_STATE_PATH`, spool settings, and sink settings. The node gets
+`data_plane_url`, feed alias, destination alias, batch size, retry policy, and
+polling intervals from Control Plane.
 
 For HTTP sink:
 
@@ -109,6 +124,9 @@ HTTP sink receivers must be idempotent by
 - Payloads are streamed to a local spool and validated before sink handoff.
 - `pending-ack.sqlite3` is written after sink acceptance and before CP ack.
 - On restart, pending acks are flushed before new claims.
+- Startup removes abandoned spool payload files left by process crash. This
+  does not remove `pending-ack.sqlite3`; accepted sink writes still recover
+  through the pending-ack journal.
 - Recoverable platform, spool, journal, and retryable sink failures leave
   delivery recovery to Control Plane lifecycle.
 - Deterministic payload validation failures and non-retryable sink refusals are

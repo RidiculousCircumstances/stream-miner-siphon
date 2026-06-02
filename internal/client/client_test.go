@@ -88,6 +88,50 @@ func TestControlPlaneReadinessDoesNotListOrClaimDeliveries(t *testing.T) {
 	}
 }
 
+func TestControlPlaneEnrollmentDoesNotRequireBearerAndRuntimeConfigUsesToken(t *testing.T) {
+	var enrollAuthorization string
+	var configAuthorization string
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		writer.Header().Set("Content-Type", "application/json")
+		switch request.URL.Path {
+		case "/exports/consumer/nodes/enroll":
+			enrollAuthorization = request.Header.Get("Authorization")
+			_, _ = writer.Write([]byte(`{"node":{"id":7,"consumer_alias":"warehouse","destination_alias":"main","feed_alias":"orders","alias":"node-a","status":"active","config_version":1,"config":{"data_plane_url":"https://dp.example.com","sink":"file","max_object_size_bytes":100,"spool_max_bytes":1000,"batch_size":5,"poll_interval_sec":1,"retry_attempts":2,"retry_backoff_sec":1,"drain_timeout_sec":30,"control_plane_timeout_sec":5,"data_plane_timeout_sec":10,"http_sink_timeout_sec":10,"refresh_after_sec":60}},"token":"runtime-token","config":{"data_plane_url":"https://dp.example.com","sink":"file","max_object_size_bytes":100,"spool_max_bytes":1000,"batch_size":5,"poll_interval_sec":1,"retry_attempts":2,"retry_backoff_sec":1,"drain_timeout_sec":30,"control_plane_timeout_sec":5,"data_plane_timeout_sec":10,"http_sink_timeout_sec":10,"refresh_after_sec":60}}`))
+		case "/exports/consumer/nodes/config":
+			configAuthorization = request.Header.Get("Authorization")
+			_, _ = writer.Write([]byte(`{"node":{"id":7,"consumer_alias":"warehouse","destination_alias":"main","feed_alias":"orders","alias":"node-a","status":"active","config_version":2,"config":{"data_plane_url":"https://dp.example.com","sink":"file","max_object_size_bytes":100,"spool_max_bytes":1000,"batch_size":5,"poll_interval_sec":1,"retry_attempts":2,"retry_backoff_sec":1,"drain_timeout_sec":30,"control_plane_timeout_sec":5,"data_plane_timeout_sec":10,"http_sink_timeout_sec":10,"refresh_after_sec":60}},"consumer_alias":"warehouse","destination_alias":"main","feed_alias":"orders","config_version":2,"refresh_after_sec":60,"config":{"data_plane_url":"https://dp.example.com","sink":"file","max_object_size_bytes":100,"spool_max_bytes":1000,"batch_size":5,"poll_interval_sec":1,"retry_attempts":2,"retry_backoff_sec":1,"drain_timeout_sec":30,"control_plane_timeout_sec":5,"data_plane_timeout_sec":10,"http_sink_timeout_sec":10,"refresh_after_sec":60}}`))
+		default:
+			http.NotFound(writer, request)
+		}
+	}))
+	t.Cleanup(server.Close)
+	bootstrap, err := NewBootstrapControlPlane(server.URL, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enroll, err := bootstrap.EnrollNode(context.Background(), "enroll-token", map[string]string{"runtime": "go"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp, err := NewControlPlane(server.URL, enroll.Token, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := cp.NodeConfig(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if enrollAuthorization != "" {
+		t.Fatalf("enrollment must not send bearer token, got %q", enrollAuthorization)
+	}
+	if configAuthorization != "Bearer runtime-token" {
+		t.Fatalf("runtime config must use runtime token, got %q", configAuthorization)
+	}
+	if runtime.ConfigVersion != 2 || runtime.Node.ID != 7 {
+		t.Fatalf("unexpected runtime config: %+v", runtime)
+	}
+}
+
 func TestClientMapsRetryAfterAndReasonCode(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		writer.Header().Set("Retry-After", "17")

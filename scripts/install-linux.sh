@@ -25,10 +25,8 @@ chown -R stream-miner-export:stream-miner-export "$WORK_DIR"
 if [ ! -f "$ENV_PATH" ]; then
   cat > "$ENV_PATH" <<'EOF'
 EXPORT_CONSUMER_CONTROL_PLANE_URL=
-EXPORT_CONSUMER_DATA_PLANE_URL=
-EXPORT_CONSUMER_TOKEN=
-EXPORT_CONSUMER_FEED_ALIAS=
-EXPORT_CONSUMER_DESTINATION_ALIAS=
+EXPORT_CONSUMER_ENROLLMENT_TOKEN=
+EXPORT_CONSUMER_STATE_PATH=/var/lib/stream-miner/export-consumer/node-state.json
 EXPORT_CONSUMER_SINK=file
 EXPORT_CONSUMER_SPOOL_DIR=/var/lib/stream-miner/export-consumer/spool
 EXPORT_CONSUMER_FILE_DIR=/var/lib/stream-miner/export-consumer/output
@@ -60,6 +58,6 @@ WantedBy=multi-user.target
 EOF
 
 systemctl daemon-reload
-echo "Edit $ENV_PATH, then run:"
+echo "Edit $ENV_PATH, run enrollment once, then start the service:"
+echo "  sudo -u stream-miner-export sh -c '. $ENV_PATH; exec $BIN_PATH enroll'"
 echo "  systemctl enable --now stream-miner-export-consumer"
-
