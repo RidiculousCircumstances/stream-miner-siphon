@@ -7,8 +7,8 @@ import (
 	"strings"
 )
 
-const defaultUnitPath = "/etc/systemd/system/stream-miner-export-consumer.service"
-const defaultEnvPath = "/etc/stream-miner/export-consumer.env"
+const defaultUnitPath = "/etc/systemd/system/stream-miner-siphon.service"
+const defaultEnvPath = "/etc/stream-miner/siphon.env"
 
 type SystemdOptions struct {
 	BinaryPath string
@@ -32,13 +32,13 @@ func WriteSystemdUnit(options SystemdOptions) (string, error) {
 		options.UnitPath = defaultUnitPath
 	}
 	if options.User == "" {
-		options.User = "stream-miner-export"
+		options.User = "stream-miner-siphon"
 	}
 	if options.Group == "" {
 		options.Group = options.User
 	}
 	unit := fmt.Sprintf(`[Unit]
-Description=Stream Miner Export Consumer Node
+Description=Stream Miner Siphon
 After=network-online.target
 Wants=network-online.target
 

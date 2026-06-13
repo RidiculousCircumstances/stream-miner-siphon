@@ -14,9 +14,9 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/api"
-	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/idempotency"
-	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/spool"
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/api"
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/idempotency"
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/spool"
 )
 
 type Error struct {

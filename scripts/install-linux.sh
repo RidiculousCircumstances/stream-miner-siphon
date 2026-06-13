@@ -1,12 +1,12 @@
 #!/usr/bin/env sh
 set -eu
 
-BIN_PATH="${BIN_PATH:-/usr/local/bin/stream-miner-export-consumer}"
-ENV_PATH="${ENV_PATH:-/etc/stream-miner/export-consumer.env}"
-UNIT_PATH="${UNIT_PATH:-/etc/systemd/system/stream-miner-export-consumer.service}"
-WORK_DIR="${WORK_DIR:-/var/lib/stream-miner/export-consumer}"
-SERVICE_USER="${SERVICE_USER:-stream-miner-export}"
-SERVICE_GROUP="${SERVICE_GROUP:-stream-miner-export}"
+BIN_PATH="${BIN_PATH:-/usr/local/bin/stream-miner-siphon}"
+ENV_PATH="${ENV_PATH:-/etc/stream-miner/siphon.env}"
+UNIT_PATH="${UNIT_PATH:-/etc/systemd/system/stream-miner-siphon.service}"
+WORK_DIR="${WORK_DIR:-/var/lib/stream-miner/siphon}"
+SERVICE_USER="${SERVICE_USER:-stream-miner-siphon}"
+SERVICE_GROUP="${SERVICE_GROUP:-stream-miner-siphon}"
 ARTIFACT_URL="${ARTIFACT_URL:-}"
 ARTIFACT_SHA256="${ARTIFACT_SHA256:-}"
 OVERWRITE_ENV="${OVERWRITE_ENV:-0}"
@@ -44,14 +44,14 @@ download_binary() {
 
 write_env_file() {
   : > "$ENV_PATH"
-  printf '%s=%s\n' "EXPORT_CONSUMER_CONTROL_PLANE_URL" "${EXPORT_CONSUMER_CONTROL_PLANE_URL:-}" >> "$ENV_PATH"
-  printf '%s=%s\n' "EXPORT_CONSUMER_ENROLLMENT_TOKEN" "${EXPORT_CONSUMER_ENROLLMENT_TOKEN:-}" >> "$ENV_PATH"
-  printf '%s=%s\n' "EXPORT_CONSUMER_STATE_PATH" "${EXPORT_CONSUMER_STATE_PATH:-$WORK_DIR/node-state.json}" >> "$ENV_PATH"
-  printf '%s=%s\n' "EXPORT_CONSUMER_SINK" "${EXPORT_CONSUMER_SINK:-file}" >> "$ENV_PATH"
-  printf '%s=%s\n' "EXPORT_CONSUMER_SPOOL_DIR" "${EXPORT_CONSUMER_SPOOL_DIR:-$WORK_DIR/spool}" >> "$ENV_PATH"
-  printf '%s=%s\n' "EXPORT_CONSUMER_FILE_DIR" "${EXPORT_CONSUMER_FILE_DIR:-$WORK_DIR/output}" >> "$ENV_PATH"
-  if [ -n "${EXPORT_CONSUMER_HTTP_SINK_URL:-}" ]; then
-    printf '%s=%s\n' "EXPORT_CONSUMER_HTTP_SINK_URL" "$EXPORT_CONSUMER_HTTP_SINK_URL" >> "$ENV_PATH"
+  printf '%s=%s\n' "SIPHON_CONTROL_PLANE_URL" "${SIPHON_CONTROL_PLANE_URL:-}" >> "$ENV_PATH"
+  printf '%s=%s\n' "SIPHON_ENROLLMENT_TOKEN" "${SIPHON_ENROLLMENT_TOKEN:-}" >> "$ENV_PATH"
+  printf '%s=%s\n' "SIPHON_STATE_PATH" "${SIPHON_STATE_PATH:-$WORK_DIR/node-state.json}" >> "$ENV_PATH"
+  printf '%s=%s\n' "SIPHON_SINK" "${SIPHON_SINK:-file}" >> "$ENV_PATH"
+  printf '%s=%s\n' "SIPHON_SPOOL_DIR" "${SIPHON_SPOOL_DIR:-$WORK_DIR/spool}" >> "$ENV_PATH"
+  printf '%s=%s\n' "SIPHON_FILE_DIR" "${SIPHON_FILE_DIR:-$WORK_DIR/output}" >> "$ENV_PATH"
+  if [ -n "${SIPHON_HTTP_SINK_URL:-}" ]; then
+    printf '%s=%s\n' "SIPHON_HTTP_SINK_URL" "$SIPHON_HTTP_SINK_URL" >> "$ENV_PATH"
   fi
 }
 
@@ -65,7 +65,7 @@ run_as_service_user() {
 
 remove_enrollment_token() {
   tmp_env="$(mktemp)"
-  grep -v '^EXPORT_CONSUMER_ENROLLMENT_TOKEN=' "$ENV_PATH" > "$tmp_env" || true
+  grep -v '^SIPHON_ENROLLMENT_TOKEN=' "$ENV_PATH" > "$tmp_env" || true
   install -m 640 -o root -g "$SERVICE_GROUP" "$tmp_env" "$ENV_PATH"
   rm -f "$tmp_env"
 }
@@ -111,7 +111,7 @@ fi
 
 cat > "$UNIT_PATH" <<EOF
 [Unit]
-Description=Stream Miner Export Consumer Node
+Description=Stream Miner Siphon
 After=network-online.target
 Wants=network-online.target
 
@@ -138,11 +138,11 @@ if [ "$ENROLL_AFTER_INSTALL" = "1" ]; then
   run_as_service_user "set -a; . \"$ENV_PATH\"; set +a; exec \"$BIN_PATH\" enroll"
   run_as_service_user "set -a; . \"$ENV_PATH\"; set +a; exec \"$BIN_PATH\" readiness-check"
   remove_enrollment_token
-  systemctl enable --now stream-miner-export-consumer
+  systemctl enable --now stream-miner-siphon
 else
   echo "Edit $ENV_PATH, run enrollment once, then start the service:"
   echo "  sudo -u $SERVICE_USER sh -c 'set -a; . $ENV_PATH; set +a; exec $BIN_PATH enroll'"
   echo "  sudo -u $SERVICE_USER sh -c 'set -a; . $ENV_PATH; set +a; exec $BIN_PATH readiness-check'"
-  echo "  remove EXPORT_CONSUMER_ENROLLMENT_TOKEN from $ENV_PATH after successful enrollment"
-  echo "  systemctl enable --now stream-miner-export-consumer"
+  echo "  remove SIPHON_ENROLLMENT_TOKEN from $ENV_PATH after successful enrollment"
+  echo "  systemctl enable --now stream-miner-siphon"
 fi

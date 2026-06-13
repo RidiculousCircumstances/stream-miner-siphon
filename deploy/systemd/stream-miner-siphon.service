@@ -1,0 +1,21 @@
+[Unit]
+Description=Stream Miner Siphon
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=stream-miner-siphon
+Group=stream-miner-siphon
+EnvironmentFile=/etc/stream-miner/siphon.env
+ExecStartPre=/usr/local/bin/stream-miner-siphon readiness-check
+ExecStart=/usr/local/bin/stream-miner-siphon run
+Restart=always
+RestartSec=5
+TimeoutStopSec=330
+KillSignal=SIGTERM
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

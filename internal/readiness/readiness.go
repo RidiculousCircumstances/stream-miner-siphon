@@ -7,9 +7,9 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/config"
-	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/health"
-	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/pendingack"
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/config"
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/health"
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/pendingack"
 )
 
 type ControlPlane interface {
@@ -59,7 +59,7 @@ func directoryCheck(path string) health.CheckState {
 	if err := os.MkdirAll(path, 0o700); err != nil {
 		return health.CheckFailed
 	}
-	probe := filepath.Join(path, fmt.Sprintf(".stream-miner-export-consumer-ready-%d.tmp", os.Getpid()))
+	probe := filepath.Join(path, fmt.Sprintf(".stream-miner-siphon-ready-%d.tmp", os.Getpid()))
 	if err := os.WriteFile(probe, []byte("ok"), 0o600); err != nil {
 		return health.CheckFailed
 	}

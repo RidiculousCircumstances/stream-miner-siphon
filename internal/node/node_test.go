@@ -10,13 +10,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/api"
-	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/client"
-	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/config"
-	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/idempotency"
-	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/pendingack"
-	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/sink"
-	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/spool"
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/api"
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/client"
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/config"
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/idempotency"
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/pendingack"
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/sink"
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/spool"
 )
 
 func TestRunOnceProcessesClaimThroughAck(t *testing.T) {

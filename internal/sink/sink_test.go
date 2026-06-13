@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/api"
-	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/spool"
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/api"
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/spool"
 )
 
 func TestFileSinkIsIdempotentByTargetChecksum(t *testing.T) {

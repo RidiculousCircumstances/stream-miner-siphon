@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/api"
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/api"
 )
 
 func TestLoadUsesFileAndEnvOverride(t *testing.T) {
@@ -26,7 +26,7 @@ batch_size: 5
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("EXPORT_CONSUMER_TOKEN", "env-token")
+	t.Setenv("SIPHON_TOKEN", "env-token")
 	cfg, err := Load(path)
 	if err != nil {
 		t.Fatal(err)
@@ -41,12 +41,12 @@ batch_size: 5
 
 func TestLoadRejectsInvalidScalar(t *testing.T) {
 	clearEnv(t)
-	t.Setenv("EXPORT_CONSUMER_CONTROL_PLANE_URL", "https://cp.example.com")
-	t.Setenv("EXPORT_CONSUMER_DATA_PLANE_URL", "https://dp.example.com")
-	t.Setenv("EXPORT_CONSUMER_TOKEN", "token")
-	t.Setenv("EXPORT_CONSUMER_FEED_ALIAS", "orders")
-	t.Setenv("EXPORT_CONSUMER_DESTINATION_ALIAS", "warehouse-main")
-	t.Setenv("EXPORT_CONSUMER_BATCH_SIZE", "many")
+	t.Setenv("SIPHON_CONTROL_PLANE_URL", "https://cp.example.com")
+	t.Setenv("SIPHON_DATA_PLANE_URL", "https://dp.example.com")
+	t.Setenv("SIPHON_TOKEN", "token")
+	t.Setenv("SIPHON_FEED_ALIAS", "orders")
+	t.Setenv("SIPHON_DESTINATION_ALIAS", "warehouse-main")
+	t.Setenv("SIPHON_BATCH_SIZE", "many")
 	if _, err := Load(""); err == nil {
 		t.Fatal("expected invalid integer error")
 	}
@@ -111,19 +111,19 @@ func TestValidateEnrollmentRequiresBootstrapTokenOnly(t *testing.T) {
 func clearEnv(t *testing.T) {
 	t.Helper()
 	names := []string{
-		"EXPORT_CONSUMER_CONTROL_PLANE_URL",
-		"EXPORT_CONSUMER_DATA_PLANE_URL",
-		"EXPORT_CONSUMER_TOKEN",
-		"EXPORT_CONSUMER_ENROLLMENT_TOKEN",
-		"EXPORT_CONSUMER_STATE_PATH",
-		"EXPORT_CONSUMER_FEED_ALIAS",
-		"EXPORT_CONSUMER_DESTINATION_ALIAS",
-		"EXPORT_CONSUMER_ALIAS",
-		"EXPORT_CONSUMER_SINK",
-		"EXPORT_CONSUMER_SPOOL_DIR",
-		"EXPORT_CONSUMER_FILE_DIR",
-		"EXPORT_CONSUMER_HTTP_SINK_URL",
-		"EXPORT_CONSUMER_BATCH_SIZE",
+		"SIPHON_CONTROL_PLANE_URL",
+		"SIPHON_DATA_PLANE_URL",
+		"SIPHON_TOKEN",
+		"SIPHON_ENROLLMENT_TOKEN",
+		"SIPHON_STATE_PATH",
+		"SIPHON_FEED_ALIAS",
+		"SIPHON_DESTINATION_ALIAS",
+		"SIPHON_ALIAS",
+		"SIPHON_SINK",
+		"SIPHON_SPOOL_DIR",
+		"SIPHON_FILE_DIR",
+		"SIPHON_HTTP_SINK_URL",
+		"SIPHON_BATCH_SIZE",
 	}
 	for _, name := range names {
 		t.Setenv(name, "")

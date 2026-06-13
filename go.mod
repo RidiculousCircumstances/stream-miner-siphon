@@ -1,4 +1,4 @@
-module github.com/RidiculousCircumstances/stream-miner-export-consumer-node
+module github.com/RidiculousCircumstances/stream-miner-siphon
 
 go 1.23
 

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/api"
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/api"
 	"gopkg.in/yaml.v3"
 )
 
@@ -105,10 +105,10 @@ func LoadLocal(path string) (Config, error) {
 func defaults() Config {
 	return Config{
 		ConsumerAlias:       "unknown",
-		StatePath:           "/var/lib/stream-miner/export-consumer/node-state.json",
+		StatePath:           "/var/lib/stream-miner/siphon/node-state.json",
 		Sink:                SinkFile,
-		SpoolDir:            "/var/lib/stream-miner/export-consumer/spool",
-		FileDir:             "/var/lib/stream-miner/export-consumer/output",
+		SpoolDir:            "/var/lib/stream-miner/siphon/spool",
+		FileDir:             "/var/lib/stream-miner/siphon/output",
 		MaxObjectSizeBytes:  DefaultMaxObjectSizeBytes,
 		SpoolMaxBytes:       DefaultSpoolMaxBytes,
 		BatchSize:           20,
@@ -205,49 +205,49 @@ func mergeFile(cfg *Config, path string) error {
 }
 
 func mergeEnv(cfg *Config) error {
-	envText("EXPORT_CONSUMER_CONTROL_PLANE_URL", &cfg.ControlPlaneURL)
-	envText("EXPORT_CONSUMER_DATA_PLANE_URL", &cfg.DataPlaneURL)
-	envText("EXPORT_CONSUMER_TOKEN", &cfg.ConsumerToken)
-	envText("EXPORT_CONSUMER_ENROLLMENT_TOKEN", &cfg.EnrollmentToken)
-	envText("EXPORT_CONSUMER_STATE_PATH", &cfg.StatePath)
-	envText("EXPORT_CONSUMER_FEED_ALIAS", &cfg.FeedAlias)
-	envText("EXPORT_CONSUMER_DESTINATION_ALIAS", &cfg.DestinationAlias)
-	envText("EXPORT_CONSUMER_ALIAS", &cfg.ConsumerAlias)
-	envText("EXPORT_CONSUMER_SINK", &cfg.Sink)
-	envText("EXPORT_CONSUMER_SPOOL_DIR", &cfg.SpoolDir)
-	envText("EXPORT_CONSUMER_FILE_DIR", &cfg.FileDir)
-	envText("EXPORT_CONSUMER_HTTP_SINK_URL", &cfg.HTTPSinkURL)
-	if err := envInt64("EXPORT_CONSUMER_MAX_OBJECT_SIZE_BYTES", &cfg.MaxObjectSizeBytes); err != nil {
+	envText("SIPHON_CONTROL_PLANE_URL", &cfg.ControlPlaneURL)
+	envText("SIPHON_DATA_PLANE_URL", &cfg.DataPlaneURL)
+	envText("SIPHON_TOKEN", &cfg.ConsumerToken)
+	envText("SIPHON_ENROLLMENT_TOKEN", &cfg.EnrollmentToken)
+	envText("SIPHON_STATE_PATH", &cfg.StatePath)
+	envText("SIPHON_FEED_ALIAS", &cfg.FeedAlias)
+	envText("SIPHON_DESTINATION_ALIAS", &cfg.DestinationAlias)
+	envText("SIPHON_ALIAS", &cfg.ConsumerAlias)
+	envText("SIPHON_SINK", &cfg.Sink)
+	envText("SIPHON_SPOOL_DIR", &cfg.SpoolDir)
+	envText("SIPHON_FILE_DIR", &cfg.FileDir)
+	envText("SIPHON_HTTP_SINK_URL", &cfg.HTTPSinkURL)
+	if err := envInt64("SIPHON_MAX_OBJECT_SIZE_BYTES", &cfg.MaxObjectSizeBytes); err != nil {
 		return err
 	}
-	if err := envInt64("EXPORT_CONSUMER_SPOOL_MAX_BYTES", &cfg.SpoolMaxBytes); err != nil {
+	if err := envInt64("SIPHON_SPOOL_MAX_BYTES", &cfg.SpoolMaxBytes); err != nil {
 		return err
 	}
-	if err := envInt("EXPORT_CONSUMER_BATCH_SIZE", &cfg.BatchSize); err != nil {
+	if err := envInt("SIPHON_BATCH_SIZE", &cfg.BatchSize); err != nil {
 		return err
 	}
-	if err := envSeconds("EXPORT_CONSUMER_POLL_INTERVAL_SEC", &cfg.PollInterval); err != nil {
+	if err := envSeconds("SIPHON_POLL_INTERVAL_SEC", &cfg.PollInterval); err != nil {
 		return err
 	}
-	if err := envInt("EXPORT_CONSUMER_RETRY_ATTEMPTS", &cfg.RetryAttempts); err != nil {
+	if err := envInt("SIPHON_RETRY_ATTEMPTS", &cfg.RetryAttempts); err != nil {
 		return err
 	}
-	if err := envSeconds("EXPORT_CONSUMER_RETRY_BACKOFF_SEC", &cfg.RetryBackoff); err != nil {
+	if err := envSeconds("SIPHON_RETRY_BACKOFF_SEC", &cfg.RetryBackoff); err != nil {
 		return err
 	}
-	if err := envSeconds("EXPORT_CONSUMER_DRAIN_TIMEOUT_SEC", &cfg.DrainTimeout); err != nil {
+	if err := envSeconds("SIPHON_DRAIN_TIMEOUT_SEC", &cfg.DrainTimeout); err != nil {
 		return err
 	}
-	if err := envSeconds("EXPORT_CONSUMER_CONTROL_PLANE_TIMEOUT_SEC", &cfg.ControlPlaneTimeout); err != nil {
+	if err := envSeconds("SIPHON_CONTROL_PLANE_TIMEOUT_SEC", &cfg.ControlPlaneTimeout); err != nil {
 		return err
 	}
-	if err := envSeconds("EXPORT_CONSUMER_DATA_PLANE_TIMEOUT_SEC", &cfg.DataPlaneTimeout); err != nil {
+	if err := envSeconds("SIPHON_DATA_PLANE_TIMEOUT_SEC", &cfg.DataPlaneTimeout); err != nil {
 		return err
 	}
-	if err := envSeconds("EXPORT_CONSUMER_HTTP_SINK_TIMEOUT_SEC", &cfg.HTTPSinkTimeout); err != nil {
+	if err := envSeconds("SIPHON_HTTP_SINK_TIMEOUT_SEC", &cfg.HTTPSinkTimeout); err != nil {
 		return err
 	}
-	if err := envSeconds("EXPORT_CONSUMER_REFRESH_AFTER_SEC", &cfg.RefreshAfter); err != nil {
+	if err := envSeconds("SIPHON_REFRESH_AFTER_SEC", &cfg.RefreshAfter); err != nil {
 		return err
 	}
 	return nil

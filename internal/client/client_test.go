@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/api"
-	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/health"
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/api"
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/health"
 )
 
 func TestControlPlaneSendsTokenAndClaimTokenOnTerminalUpdates(t *testing.T) {

@@ -3,7 +3,7 @@ package idempotency
 import (
 	"fmt"
 
-	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/api"
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/api"
 )
 
 const Prefix = "stream-miner:export"

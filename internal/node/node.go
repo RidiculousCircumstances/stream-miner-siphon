@@ -10,13 +10,13 @@ import (
 	"math/rand/v2"
 	"time"
 
-	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/api"
-	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/client"
-	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/config"
-	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/idempotency"
-	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/pendingack"
-	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/sink"
-	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/spool"
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/api"
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/client"
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/config"
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/idempotency"
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/pendingack"
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/sink"
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/spool"
 )
 
 const (
@@ -512,9 +512,9 @@ func (n *Node) logOperation(operation string, outcome string, reason string, del
 		attrs = append(attrs, "delivery_id", deliveryID)
 	}
 	if outcome == "error" {
-		n.logger.Warn("export_consumer_event", attrs...)
+		n.logger.Warn("siphon_event", attrs...)
 	} else {
-		n.logger.Info("export_consumer_event", attrs...)
+		n.logger.Info("siphon_event", attrs...)
 	}
 }
 

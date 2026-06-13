@@ -12,17 +12,17 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/api"
-	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/client"
-	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/config"
-	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/health"
-	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/install"
-	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/node"
-	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/pendingack"
-	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/readiness"
-	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/sink"
-	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/spool"
-	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/state"
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/api"
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/client"
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/config"
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/health"
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/install"
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/node"
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/pendingack"
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/readiness"
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/sink"
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/spool"
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/state"
 )
 
 var version = "0.1.0-dev"
@@ -35,7 +35,7 @@ func main() {
 }
 
 func run(args []string) error {
-	global := flag.NewFlagSet("stream-miner-export-consumer", flag.ContinueOnError)
+	global := flag.NewFlagSet("stream-miner-siphon", flag.ContinueOnError)
 	configPath := global.String("config", "", "path to YAML config")
 	legacyOnce := global.Bool("once", false, "process one polling batch and exit")
 	legacyReadiness := global.Bool("readiness-check", false, "run readiness check and exit")
@@ -407,8 +407,8 @@ func nodeMetadata() map[string]string {
 
 func runInstallSystemd(args []string) error {
 	flags := flag.NewFlagSet("install-systemd", flag.ContinueOnError)
-	envPath := flags.String("env", "/etc/stream-miner/export-consumer.env", "systemd EnvironmentFile path")
-	binaryPath := flags.String("binary", "/usr/local/bin/stream-miner-export-consumer", "binary path")
+	envPath := flags.String("env", "/etc/stream-miner/siphon.env", "systemd EnvironmentFile path")
+	binaryPath := flags.String("binary", "/usr/local/bin/stream-miner-siphon", "binary path")
 	unitPath := flags.String("unit", "", "systemd unit path")
 	user := flags.String("user", "", "service user")
 	group := flags.String("group", "", "service group")
@@ -483,16 +483,16 @@ func (c readinessControlPlane) Readiness(ctx context.Context, feedAlias string, 
 func printHelp() {
 	fmt.Println(strings.TrimSpace(`
 Usage:
-  stream-miner-export-consumer [--config node.yaml] enroll
-  stream-miner-export-consumer [--config node.yaml] run
-  stream-miner-export-consumer [--config node.yaml] once
-  stream-miner-export-consumer [--config node.yaml] readiness-check
-  stream-miner-export-consumer [--config node.yaml] doctor [--json]
-  stream-miner-export-consumer version
-  stream-miner-export-consumer install-systemd --env /etc/stream-miner/export-consumer.env
+  stream-miner-siphon [--config node.yaml] enroll
+  stream-miner-siphon [--config node.yaml] run
+  stream-miner-siphon [--config node.yaml] once
+  stream-miner-siphon [--config node.yaml] readiness-check
+  stream-miner-siphon [--config node.yaml] doctor [--json]
+  stream-miner-siphon version
+  stream-miner-siphon install-systemd --env /etc/stream-miner/siphon.env
 
 Legacy flags:
-  stream-miner-export-consumer --once
-  stream-miner-export-consumer --readiness-check
+  stream-miner-siphon --once
+  stream-miner-siphon --readiness-check
 `))
 }

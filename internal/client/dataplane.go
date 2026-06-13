@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/api"
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/api"
 )
 
 type DataPlane struct {

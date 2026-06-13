@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/api"
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/api"
 )
 
 func TestDownloadValidatesAndCleansPayload(t *testing.T) {

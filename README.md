@@ -1,4 +1,4 @@
-# Stream Miner Export Consumer Node
+# Stream Miner Siphon
 
 Standalone Go consumer node for Stream Miner export delivery.
 
@@ -17,7 +17,7 @@ V1 is a Control Plane managed node:
 
 - Control Plane issues a one-time enrollment token for one consumer
   destination and one feed.
-- `stream-miner-export-consumer enroll` exchanges that token for a node runtime
+- `stream-miner-siphon enroll` exchanges that token for a node runtime
   token and saves it in a local state file.
 - `run`, `once`, `readiness-check`, and `doctor` load the local state, fetch
   node runtime config from Control Plane, and periodically refresh it by
@@ -38,7 +38,7 @@ make build
 make build-linux
 ```
 
-The default binary is written to `bin/stream-miner-export-consumer`. Linux
+The default binary is written to `bin/stream-miner-siphon`. Linux
 release binaries are written to `dist/`.
 
 Container build:
@@ -52,27 +52,27 @@ make docker-build VERSION=0.1.0
 Control Plane can generate a prefilled install bundle with the one-time
 enrollment token and release artifact metadata. In that online path, run the
 generated script on the target host; it downloads the binary, verifies SHA-256,
-writes `/etc/stream-miner/export-consumer.env`, enrolls the node, removes the
+writes `/etc/stream-miner/siphon.env`, enrolls the node, removes the
 one-time token, and starts the systemd service.
 
 For manual installs, copy the Linux binary to
-`/usr/local/bin/stream-miner-export-consumer`, then run:
+`/usr/local/bin/stream-miner-siphon`, then run:
 
 ```bash
-sudo BIN_PATH=/usr/local/bin/stream-miner-export-consumer ./scripts/install-linux.sh
-sudoedit /etc/stream-miner/export-consumer.env
-sudo -u stream-miner-export sh -c 'set -a; . /etc/stream-miner/export-consumer.env; set +a; exec /usr/local/bin/stream-miner-export-consumer enroll'
-sudo -u stream-miner-export sh -c 'set -a; . /etc/stream-miner/export-consumer.env; set +a; exec /usr/local/bin/stream-miner-export-consumer readiness-check'
-sudo systemctl enable --now stream-miner-export-consumer
+sudo BIN_PATH=/usr/local/bin/stream-miner-siphon ./scripts/install-linux.sh
+sudoedit /etc/stream-miner/siphon.env
+sudo -u stream-miner-siphon sh -c 'set -a; . /etc/stream-miner/siphon.env; set +a; exec /usr/local/bin/stream-miner-siphon enroll'
+sudo -u stream-miner-siphon sh -c 'set -a; . /etc/stream-miner/siphon.env; set +a; exec /usr/local/bin/stream-miner-siphon readiness-check'
+sudo systemctl enable --now stream-miner-siphon
 ```
 
 The installer can also download the binary when release metadata is supplied:
 
 ```bash
-sudo ARTIFACT_URL=https://releases.example.com/v0.1.0/stream-miner-export-consumer-linux-amd64 \
+sudo ARTIFACT_URL=https://releases.example.com/v0.1.0/stream-miner-siphon-linux-amd64 \
   ARTIFACT_SHA256=<sha256> \
-  EXPORT_CONSUMER_CONTROL_PLANE_URL=https://control-plane.example.com \
-  EXPORT_CONSUMER_ENROLLMENT_TOKEN=<one-time-node-enrollment-token> \
+  SIPHON_CONTROL_PLANE_URL=https://control-plane.example.com \
+  SIPHON_ENROLLMENT_TOKEN=<one-time-node-enrollment-token> \
   OVERWRITE_ENV=1 \
   ENROLL_AFTER_INSTALL=1 \
   ./scripts/install-linux.sh
@@ -80,35 +80,35 @@ sudo ARTIFACT_URL=https://releases.example.com/v0.1.0/stream-miner-export-consum
 
 The installer creates:
 
-- a dedicated `stream-miner-export` system user;
-- `/var/lib/stream-miner/export-consumer/spool`;
-- `/var/lib/stream-miner/export-consumer/output`;
-- `/etc/stream-miner/export-consumer.env`;
-- `stream-miner-export-consumer.service`.
+- a dedicated `stream-miner-siphon` system user;
+- `/var/lib/stream-miner/siphon/spool`;
+- `/var/lib/stream-miner/siphon/output`;
+- `/etc/stream-miner/siphon.env`;
+- `stream-miner-siphon.service`.
 
 The service starts only after `readiness-check` succeeds.
-After successful enrollment, remove `EXPORT_CONSUMER_ENROLLMENT_TOKEN` from
-`/etc/stream-miner/export-consumer.env`; the runtime token is saved in the
+After successful enrollment, remove `SIPHON_ENROLLMENT_TOKEN` from
+`/etc/stream-miner/siphon.env`; the runtime token is saved in the
 private node state file.
 
 ## Commands
 
 ```bash
-stream-miner-export-consumer enroll
-stream-miner-export-consumer run
-stream-miner-export-consumer once
-stream-miner-export-consumer readiness-check
-stream-miner-export-consumer doctor
-stream-miner-export-consumer doctor --json
-stream-miner-export-consumer version
-stream-miner-export-consumer install-systemd --env /etc/stream-miner/export-consumer.env
+stream-miner-siphon enroll
+stream-miner-siphon run
+stream-miner-siphon once
+stream-miner-siphon readiness-check
+stream-miner-siphon doctor
+stream-miner-siphon doctor --json
+stream-miner-siphon version
+stream-miner-siphon install-systemd --env /etc/stream-miner/siphon.env
 ```
 
-Legacy flags are also accepted for compatibility:
+Shortcut flags are also accepted:
 
 ```bash
-stream-miner-export-consumer --readiness-check
-stream-miner-export-consumer --once
+stream-miner-siphon --readiness-check
+stream-miner-siphon --once
 ```
 
 ## Required Configuration
@@ -117,30 +117,30 @@ Configuration can be provided through env vars or through `--config node.yaml`.
 Env vars override the config file.
 
 ```bash
-EXPORT_CONSUMER_CONTROL_PLANE_URL=https://control-plane.example.com
-EXPORT_CONSUMER_ENROLLMENT_TOKEN=<one-time-node-enrollment-token>
-EXPORT_CONSUMER_STATE_PATH=/var/lib/stream-miner/export-consumer/node-state.json
-EXPORT_CONSUMER_SINK=file
-EXPORT_CONSUMER_SPOOL_DIR=/var/lib/stream-miner/export-consumer/spool
-EXPORT_CONSUMER_FILE_DIR=/var/lib/stream-miner/export-consumer/output
+SIPHON_CONTROL_PLANE_URL=https://control-plane.example.com
+SIPHON_ENROLLMENT_TOKEN=<one-time-node-enrollment-token>
+SIPHON_STATE_PATH=/var/lib/stream-miner/siphon/node-state.json
+SIPHON_SINK=file
+SIPHON_SPOOL_DIR=/var/lib/stream-miner/siphon/spool
+SIPHON_FILE_DIR=/var/lib/stream-miner/siphon/output
 ```
 
 Run enrollment once before starting the service:
 
 ```bash
-sudo -u stream-miner-export sh -c 'set -a; . /etc/stream-miner/export-consumer.env; set +a; exec /usr/local/bin/stream-miner-export-consumer enroll'
+sudo -u stream-miner-siphon sh -c 'set -a; . /etc/stream-miner/siphon.env; set +a; exec /usr/local/bin/stream-miner-siphon enroll'
 ```
 
-After enrollment, keep `EXPORT_CONSUMER_CONTROL_PLANE_URL`,
-`EXPORT_CONSUMER_STATE_PATH`, spool settings, and sink settings. The node gets
+After enrollment, keep `SIPHON_CONTROL_PLANE_URL`,
+`SIPHON_STATE_PATH`, spool settings, and sink settings. The node gets
 `data_plane_url`, feed alias, destination alias, batch size, retry policy, and
 polling intervals from Control Plane.
 
 For HTTP sink:
 
 ```bash
-EXPORT_CONSUMER_SINK=http
-EXPORT_CONSUMER_HTTP_SINK_URL=https://warehouse.example.com/stream-miner/datasets
+SIPHON_SINK=http
+SIPHON_HTTP_SINK_URL=https://warehouse.example.com/stream-miner/datasets
 ```
 
 HTTP sink receivers must be idempotent by
@@ -148,7 +148,7 @@ HTTP sink receivers must be idempotent by
 
 ## Local Safety Model
 
-- Linux/systemd installs run as the dedicated `stream-miner-export` user.
+- Linux/systemd installs run as the dedicated `stream-miner-siphon` user.
   The env file is group-readable only for that service account, and local
   state, spool, output files, and pending-ack SQLite files are private by
   default.

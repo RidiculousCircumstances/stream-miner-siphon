@@ -12,7 +12,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/api"
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/api"
 )
 
 const pendingAckDBFilename = "pending-ack.sqlite3"

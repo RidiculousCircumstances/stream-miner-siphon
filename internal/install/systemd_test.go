@@ -8,11 +8,11 @@ import (
 )
 
 func TestWriteSystemdUnitUsesEnvFileServiceAccountAndPrivateUmask(t *testing.T) {
-	unitPath := filepath.Join(t.TempDir(), "stream-miner-export-consumer.service")
+	unitPath := filepath.Join(t.TempDir(), "stream-miner-siphon.service")
 
 	path, err := WriteSystemdUnit(SystemdOptions{
-		BinaryPath: "/usr/local/bin/stream-miner-export-consumer",
-		EnvPath:    "/etc/stream-miner/export-consumer.env",
+		BinaryPath: "/usr/local/bin/stream-miner-siphon",
+		EnvPath:    "/etc/stream-miner/siphon.env",
 		UnitPath:   unitPath,
 	})
 	if err != nil {
@@ -27,11 +27,11 @@ func TestWriteSystemdUnitUsesEnvFileServiceAccountAndPrivateUmask(t *testing.T) 
 	}
 	unit := string(raw)
 	for _, expected := range []string{
-		"User=stream-miner-export",
-		"Group=stream-miner-export",
-		"EnvironmentFile=/etc/stream-miner/export-consumer.env",
-		"ExecStartPre=/usr/local/bin/stream-miner-export-consumer readiness-check",
-		"ExecStart=/usr/local/bin/stream-miner-export-consumer run",
+		"User=stream-miner-siphon",
+		"Group=stream-miner-siphon",
+		"EnvironmentFile=/etc/stream-miner/siphon.env",
+		"ExecStartPre=/usr/local/bin/stream-miner-siphon readiness-check",
+		"ExecStart=/usr/local/bin/stream-miner-siphon run",
 		"UMask=0077",
 		"NoNewPrivileges=true",
 	} {
@@ -55,13 +55,13 @@ func TestInstallLinuxScriptDocumentsWorkingEnrollmentFlow(t *testing.T) {
 		"chmod 700 \"$WORK_DIR\" \"$WORK_DIR/spool\" \"$WORK_DIR/output\"",
 		"ARTIFACT_SHA256 is required when ARTIFACT_URL is set",
 		"sha256sum -c -",
-		"EXPORT_CONSUMER_CONTROL_PLANE_URL",
+		"SIPHON_CONTROL_PLANE_URL",
 		"UMask=0077",
 		"set -a; . $ENV_PATH; set +a; exec $BIN_PATH enroll",
 		"set -a; . $ENV_PATH; set +a; exec $BIN_PATH readiness-check",
 		"ENROLL_AFTER_INSTALL",
-		"remove EXPORT_CONSUMER_ENROLLMENT_TOKEN",
-		"grep -v '^EXPORT_CONSUMER_ENROLLMENT_TOKEN='",
+		"remove SIPHON_ENROLLMENT_TOKEN",
+		"grep -v '^SIPHON_ENROLLMENT_TOKEN='",
 	} {
 		if !strings.Contains(script, expected) {
 			t.Fatalf("install script missing %q", expected)
