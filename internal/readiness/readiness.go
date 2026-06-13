@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 
 	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/config"
+	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/health"
+	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/pendingack"
 )
 
 type ControlPlane interface {
@@ -18,72 +20,84 @@ type DataPlane interface {
 	Readiness(ctx context.Context) error
 }
 
-func Check(ctx context.Context, cfg config.Config, cp ControlPlane, dp DataPlane) (map[string]string, error) {
-	checks := map[string]string{}
+func Check(ctx context.Context, cfg config.Config, cp ControlPlane, dp DataPlane, source health.Source) (health.Snapshot, error) {
+	checks := map[string]health.CheckState{}
 	checks["spool"] = directoryCheck(cfg.SpoolDir)
+	pendingAckCount := 0
+	checks["pending_ack_journal"], pendingAckCount = pendingAckJournalCheck(cfg.SpoolDir)
 	if cfg.Sink == config.SinkFile {
 		checks["file_sink"] = directoryCheck(cfg.FileDir)
 	} else if cfg.Sink == config.SinkHTTP {
 		checks["http_sink"] = httpSinkCheck(cfg.HTTPSinkURL)
 	} else {
-		checks["sink"] = "sink must be file or http"
+		checks["config"] = health.CheckFailed
 	}
 	if _, err := cp.Readiness(ctx, cfg.FeedAlias, cfg.DestinationAlias); err != nil {
-		checks["control_plane"] = failure(err)
+		checks["control_plane"] = health.CheckFailed
 	} else {
-		checks["control_plane"] = "ok"
+		checks["control_plane"] = health.CheckOK
 	}
 	if err := dp.Readiness(ctx); err != nil {
-		checks["data_plane"] = failure(err)
+		checks["data_plane"] = health.CheckFailed
 	} else {
-		checks["data_plane"] = "ok"
+		checks["data_plane"] = health.CheckOK
 	}
+	snapshot := health.SnapshotFromChecks(source, checks).WithPendingAckCount(pendingAckCount)
 	if failed(checks) {
-		return checks, fmt.Errorf("export consumer node is not ready")
+		return snapshot, fmt.Errorf("export consumer node is not ready")
 	}
-	return checks, nil
+	return snapshot, nil
 }
 
-func directoryCheck(path string) string {
+func directoryCheck(path string) health.CheckState {
 	if path == "" {
-		return "directory is required"
+		return health.CheckFailed
 	}
 	if err := os.MkdirAll(path, 0o700); err != nil {
-		return failure(err)
+		return health.CheckFailed
 	}
 	probe := filepath.Join(path, fmt.Sprintf(".stream-miner-export-consumer-ready-%d.tmp", os.Getpid()))
 	if err := os.WriteFile(probe, []byte("ok"), 0o600); err != nil {
-		return failure(err)
+		return health.CheckFailed
 	}
 	if err := os.Remove(probe); err != nil {
-		return failure(err)
+		return health.CheckFailed
 	}
-	return "ok"
+	return health.CheckOK
 }
 
-func httpSinkCheck(raw string) string {
+func pendingAckJournalCheck(spoolDir string) (health.CheckState, int) {
+	journal, err := pendingack.OpenInSpoolDir(spoolDir)
+	if err != nil {
+		return health.CheckFailed, 0
+	}
+	defer journal.Close()
+	if err := journal.EnsureWritable(); err != nil {
+		return health.CheckFailed, 0
+	}
+	count, err := journal.Count()
+	if err != nil {
+		return health.CheckFailed, 0
+	}
+	if count > 0 {
+		return health.CheckWarning, count
+	}
+	return health.CheckOK, count
+}
+
+func httpSinkCheck(raw string) health.CheckState {
 	parsed, err := url.Parse(raw)
 	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
-		return "HTTP sink URL must be absolute"
+		return health.CheckFailed
 	}
-	return "ok"
+	return health.CheckOK
 }
 
-func failed(checks map[string]string) bool {
+func failed(checks map[string]health.CheckState) bool {
 	for _, value := range checks {
-		if value != "ok" {
+		if value == health.CheckFailed {
 			return true
 		}
 	}
 	return false
-}
-
-func failure(err error) string {
-	if err == nil {
-		return "ok"
-	}
-	if err.Error() == "" {
-		return fmt.Sprintf("%T", err)
-	}
-	return fmt.Sprintf("%T: %s", err, err.Error())
 }

@@ -53,10 +53,15 @@ func TestInstallLinuxScriptDocumentsWorkingEnrollmentFlow(t *testing.T) {
 	for _, expected := range []string{
 		"chmod 640 \"$ENV_PATH\"",
 		"chmod 700 \"$WORK_DIR\" \"$WORK_DIR/spool\" \"$WORK_DIR/output\"",
+		"ARTIFACT_SHA256 is required when ARTIFACT_URL is set",
+		"sha256sum -c -",
+		"EXPORT_CONSUMER_CONTROL_PLANE_URL",
 		"UMask=0077",
 		"set -a; . $ENV_PATH; set +a; exec $BIN_PATH enroll",
 		"set -a; . $ENV_PATH; set +a; exec $BIN_PATH readiness-check",
+		"ENROLL_AFTER_INSTALL",
 		"remove EXPORT_CONSUMER_ENROLLMENT_TOKEN",
+		"grep -v '^EXPORT_CONSUMER_ENROLLMENT_TOKEN='",
 	} {
 		if !strings.Contains(script, expected) {
 			t.Fatalf("install script missing %q", expected)

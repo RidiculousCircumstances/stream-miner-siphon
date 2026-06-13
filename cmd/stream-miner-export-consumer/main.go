@@ -15,6 +15,7 @@ import (
 	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/api"
 	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/client"
 	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/config"
+	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/health"
 	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/install"
 	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/node"
 	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/pendingack"
@@ -63,7 +64,7 @@ func run(args []string) error {
 	case "readiness-check":
 		return runReadiness(*configPath, true)
 	case "doctor":
-		return runReadiness(*configPath, false)
+		return runDoctor(*configPath, remaining)
 	case "version":
 		fmt.Println(version)
 		return nil
@@ -140,17 +141,55 @@ func runReadiness(configPath string, machineReadable bool) error {
 	if err != nil {
 		return err
 	}
-	checks, checkErr := readiness.Check(context.Background(), cfg, readinessControlPlane{cp}, dp)
+	snapshot, checkErr := readiness.Check(context.Background(), cfg, readinessControlPlane{cp}, dp, health.SourceReadiness)
 	if machineReadable {
 		status := "ready"
 		if checkErr != nil {
 			status = "failed"
 		}
-		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"status": status, "checks": checks})
+		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{
+			"status":      status,
+			"node_health": snapshot,
+			"checks":      snapshot.Checks,
+		})
 	} else {
-		for key, value := range checks {
+		for key, value := range snapshot.Checks {
 			fmt.Printf("%s: %s\n", key, value)
 		}
+	}
+	return checkErr
+}
+
+func runDoctor(configPath string, args []string) error {
+	flags := flag.NewFlagSet("doctor", flag.ContinueOnError)
+	jsonOutput := flags.Bool("json", false, "emit typed node health JSON")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	local, err := config.LoadLocal(configPath)
+	if err != nil {
+		return err
+	}
+	cfg, _, err := resolveRuntimeConfig(context.Background(), local)
+	if err != nil {
+		return err
+	}
+	cp, err := client.NewControlPlane(cfg.ControlPlaneURL, cfg.ConsumerToken, cfg.ControlPlaneTimeout)
+	if err != nil {
+		return err
+	}
+	dp, err := client.NewDataPlane(cfg.DataPlaneURL, cfg.ConsumerToken, cfg.DataPlaneTimeout)
+	if err != nil {
+		return err
+	}
+	snapshot, checkErr := readiness.Check(context.Background(), cfg, readinessControlPlane{cp}, dp, health.SourceDoctor)
+	if *jsonOutput {
+		_ = json.NewEncoder(os.Stdout).Encode(snapshot)
+	} else {
+		for key, value := range snapshot.Checks {
+			fmt.Printf("%s: %s\n", key, value)
+		}
+		fmt.Printf("health: %s (%s)\n", snapshot.Status, snapshot.ReasonCode)
 	}
 	return checkErr
 }
@@ -318,7 +357,12 @@ func heartbeat(ctx context.Context, cfg config.Config) error {
 	if err != nil {
 		return err
 	}
-	_, err = cp.Heartbeat(ctx, nodeMetadata())
+	dp, err := client.NewDataPlane(cfg.DataPlaneURL, cfg.ConsumerToken, cfg.DataPlaneTimeout)
+	if err != nil {
+		return err
+	}
+	snapshot, _ := readiness.Check(ctx, cfg, readinessControlPlane{cp}, dp, health.SourceHeartbeat)
+	_, err = cp.Heartbeat(ctx, nodeMetadata(), snapshot)
 	return err
 }
 
@@ -443,7 +487,7 @@ Usage:
   stream-miner-export-consumer [--config node.yaml] run
   stream-miner-export-consumer [--config node.yaml] once
   stream-miner-export-consumer [--config node.yaml] readiness-check
-  stream-miner-export-consumer [--config node.yaml] doctor
+  stream-miner-export-consumer [--config node.yaml] doctor [--json]
   stream-miner-export-consumer version
   stream-miner-export-consumer install-systemd --env /etc/stream-miner/export-consumer.env
 

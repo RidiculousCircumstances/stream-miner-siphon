@@ -1,6 +1,10 @@
 package api
 
-import "time"
+import (
+	"time"
+
+	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/health"
+)
 
 type NodeConfig struct {
 	DataPlaneURL           string  `json:"data_plane_url"`
@@ -20,14 +24,16 @@ type NodeConfig struct {
 }
 
 type ConsumerNode struct {
-	ID               int        `json:"id"`
-	ConsumerAlias    string     `json:"consumer_alias"`
-	DestinationAlias string     `json:"destination_alias"`
-	FeedAlias        string     `json:"feed_alias"`
-	Alias            string     `json:"alias"`
-	Status           string     `json:"status"`
-	ConfigVersion    int        `json:"config_version"`
-	Config           NodeConfig `json:"config"`
+	ID               int              `json:"id"`
+	ConsumerAlias    string           `json:"consumer_alias"`
+	DestinationAlias string           `json:"destination_alias"`
+	FeedAlias        string           `json:"feed_alias"`
+	Alias            string           `json:"alias"`
+	Status           string           `json:"status"`
+	RuntimeState     string           `json:"runtime_state,omitempty"`
+	ConfigVersion    int              `json:"config_version"`
+	Config           NodeConfig       `json:"config"`
+	NodeHealth       *health.Snapshot `json:"node_health,omitempty"`
 }
 
 type NodeEnrollRequest struct {
@@ -52,7 +58,8 @@ type NodeRuntimeConfigResponse struct {
 }
 
 type NodeHeartbeatRequest struct {
-	Metadata map[string]string `json:"metadata"`
+	Metadata   map[string]string `json:"metadata"`
+	NodeHealth health.Snapshot   `json:"node_health"`
 }
 
 type Delivery struct {

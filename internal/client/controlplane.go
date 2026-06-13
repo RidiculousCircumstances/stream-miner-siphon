@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/api"
+	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/health"
 )
 
 type ControlPlane struct {
@@ -66,9 +67,9 @@ func (c *ControlPlane) NodeConfig(ctx context.Context) (api.NodeRuntimeConfigRes
 	return output, err
 }
 
-func (c *ControlPlane) Heartbeat(ctx context.Context, metadata map[string]string) (api.ConsumerNode, error) {
+func (c *ControlPlane) Heartbeat(ctx context.Context, metadata map[string]string, nodeHealth health.Snapshot) (api.ConsumerNode, error) {
 	var output api.ConsumerNode
-	input := api.NodeHeartbeatRequest{Metadata: metadata}
+	input := api.NodeHeartbeatRequest{Metadata: metadata, NodeHealth: nodeHealth}
 	err := c.request(ctx, http.MethodPost, "/exports/consumer/nodes/heartbeat", nil, input, &output)
 	return output, err
 }

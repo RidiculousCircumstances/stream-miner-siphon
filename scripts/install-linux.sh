@@ -7,11 +7,70 @@ UNIT_PATH="${UNIT_PATH:-/etc/systemd/system/stream-miner-export-consumer.service
 WORK_DIR="${WORK_DIR:-/var/lib/stream-miner/export-consumer}"
 SERVICE_USER="${SERVICE_USER:-stream-miner-export}"
 SERVICE_GROUP="${SERVICE_GROUP:-stream-miner-export}"
+ARTIFACT_URL="${ARTIFACT_URL:-}"
+ARTIFACT_SHA256="${ARTIFACT_SHA256:-}"
+OVERWRITE_ENV="${OVERWRITE_ENV:-0}"
+ENROLL_AFTER_INSTALL="${ENROLL_AFTER_INSTALL:-0}"
 
 if [ "$(id -u)" != "0" ]; then
   echo "install-linux.sh must be run as root" >&2
   exit 1
 fi
+
+download_binary() {
+  if [ -z "$ARTIFACT_URL" ]; then
+    return
+  fi
+  if [ -z "$ARTIFACT_SHA256" ]; then
+    echo "ARTIFACT_SHA256 is required when ARTIFACT_URL is set" >&2
+    exit 1
+  fi
+  tmp_binary="$(mktemp)"
+  trap 'rm -f "$tmp_binary"' EXIT
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL "$ARTIFACT_URL" -o "$tmp_binary"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -qO "$tmp_binary" "$ARTIFACT_URL"
+  else
+    echo "curl or wget is required to download the binary" >&2
+    exit 1
+  fi
+  printf '%s  %s\n' "$ARTIFACT_SHA256" "$tmp_binary" | sha256sum -c -
+  mkdir -p "$(dirname "$BIN_PATH")"
+  install -m 755 "$tmp_binary" "$BIN_PATH"
+  rm -f "$tmp_binary"
+  trap - EXIT
+}
+
+write_env_file() {
+  : > "$ENV_PATH"
+  printf '%s=%s\n' "EXPORT_CONSUMER_CONTROL_PLANE_URL" "${EXPORT_CONSUMER_CONTROL_PLANE_URL:-}" >> "$ENV_PATH"
+  printf '%s=%s\n' "EXPORT_CONSUMER_ENROLLMENT_TOKEN" "${EXPORT_CONSUMER_ENROLLMENT_TOKEN:-}" >> "$ENV_PATH"
+  printf '%s=%s\n' "EXPORT_CONSUMER_STATE_PATH" "${EXPORT_CONSUMER_STATE_PATH:-$WORK_DIR/node-state.json}" >> "$ENV_PATH"
+  printf '%s=%s\n' "EXPORT_CONSUMER_SINK" "${EXPORT_CONSUMER_SINK:-file}" >> "$ENV_PATH"
+  printf '%s=%s\n' "EXPORT_CONSUMER_SPOOL_DIR" "${EXPORT_CONSUMER_SPOOL_DIR:-$WORK_DIR/spool}" >> "$ENV_PATH"
+  printf '%s=%s\n' "EXPORT_CONSUMER_FILE_DIR" "${EXPORT_CONSUMER_FILE_DIR:-$WORK_DIR/output}" >> "$ENV_PATH"
+  if [ -n "${EXPORT_CONSUMER_HTTP_SINK_URL:-}" ]; then
+    printf '%s=%s\n' "EXPORT_CONSUMER_HTTP_SINK_URL" "$EXPORT_CONSUMER_HTTP_SINK_URL" >> "$ENV_PATH"
+  fi
+}
+
+run_as_service_user() {
+  if command -v runuser >/dev/null 2>&1; then
+    runuser -u "$SERVICE_USER" -- sh -c "$1"
+  else
+    su -s /bin/sh "$SERVICE_USER" -c "$1"
+  fi
+}
+
+remove_enrollment_token() {
+  tmp_env="$(mktemp)"
+  grep -v '^EXPORT_CONSUMER_ENROLLMENT_TOKEN=' "$ENV_PATH" > "$tmp_env" || true
+  install -m 640 -o root -g "$SERVICE_GROUP" "$tmp_env" "$ENV_PATH"
+  rm -f "$tmp_env"
+}
+
+download_binary
 
 if [ ! -x "$BIN_PATH" ]; then
   echo "binary is not executable: $BIN_PATH" >&2
@@ -34,15 +93,8 @@ chmod 750 "$(dirname "$ENV_PATH")"
 chown "$SERVICE_USER:$SERVICE_GROUP" "$WORK_DIR" "$WORK_DIR/spool" "$WORK_DIR/output"
 chmod 700 "$WORK_DIR" "$WORK_DIR/spool" "$WORK_DIR/output"
 
-if [ ! -f "$ENV_PATH" ]; then
-  cat > "$ENV_PATH" <<'EOF'
-EXPORT_CONSUMER_CONTROL_PLANE_URL=
-EXPORT_CONSUMER_ENROLLMENT_TOKEN=
-EXPORT_CONSUMER_STATE_PATH=/var/lib/stream-miner/export-consumer/node-state.json
-EXPORT_CONSUMER_SINK=file
-EXPORT_CONSUMER_SPOOL_DIR=/var/lib/stream-miner/export-consumer/spool
-EXPORT_CONSUMER_FILE_DIR=/var/lib/stream-miner/export-consumer/output
-EOF
+if [ ! -f "$ENV_PATH" ] || [ "$OVERWRITE_ENV" = "1" ]; then
+  write_env_file
 fi
 chown root:"$SERVICE_GROUP" "$ENV_PATH"
 chmod 640 "$ENV_PATH"
@@ -82,8 +134,15 @@ WantedBy=multi-user.target
 EOF
 
 systemctl daemon-reload
-echo "Edit $ENV_PATH, run enrollment once, then start the service:"
-echo "  sudo -u $SERVICE_USER sh -c 'set -a; . $ENV_PATH; set +a; exec $BIN_PATH enroll'"
-echo "  sudo -u $SERVICE_USER sh -c 'set -a; . $ENV_PATH; set +a; exec $BIN_PATH readiness-check'"
-echo "  remove EXPORT_CONSUMER_ENROLLMENT_TOKEN from $ENV_PATH after successful enrollment"
-echo "  systemctl enable --now stream-miner-export-consumer"
+if [ "$ENROLL_AFTER_INSTALL" = "1" ]; then
+  run_as_service_user "set -a; . \"$ENV_PATH\"; set +a; exec \"$BIN_PATH\" enroll"
+  run_as_service_user "set -a; . \"$ENV_PATH\"; set +a; exec \"$BIN_PATH\" readiness-check"
+  remove_enrollment_token
+  systemctl enable --now stream-miner-export-consumer
+else
+  echo "Edit $ENV_PATH, run enrollment once, then start the service:"
+  echo "  sudo -u $SERVICE_USER sh -c 'set -a; . $ENV_PATH; set +a; exec $BIN_PATH enroll'"
+  echo "  sudo -u $SERVICE_USER sh -c 'set -a; . $ENV_PATH; set +a; exec $BIN_PATH readiness-check'"
+  echo "  remove EXPORT_CONSUMER_ENROLLMENT_TOKEN from $ENV_PATH after successful enrollment"
+  echo "  systemctl enable --now stream-miner-export-consumer"
+fi

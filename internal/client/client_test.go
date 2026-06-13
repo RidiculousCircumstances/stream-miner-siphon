@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/api"
+	"github.com/RidiculousCircumstances/stream-miner-export-consumer-node/internal/health"
 )
 
 func TestControlPlaneSendsTokenAndClaimTokenOnTerminalUpdates(t *testing.T) {
@@ -85,6 +86,43 @@ func TestControlPlaneReadinessDoesNotListOrClaimDeliveries(t *testing.T) {
 	}
 	if len(paths) != 1 || paths[0] != "/exports/consumer/readiness?destination_alias=warehouse-main&feed_alias=orders" {
 		t.Fatalf("readiness must use only readiness endpoint, got %+v", paths)
+	}
+}
+
+func TestControlPlaneHeartbeatSendsTypedNodeHealth(t *testing.T) {
+	var body map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.URL.Path != "/exports/consumer/nodes/heartbeat" {
+			http.NotFound(writer, request)
+			return
+		}
+		body = requestBody(t, request)
+		writer.Header().Set("Content-Type", "application/json")
+		_, _ = writer.Write([]byte(`{"id":7,"consumer_alias":"warehouse","destination_alias":"main","feed_alias":"orders","alias":"node-a","status":"active","runtime_state":"active","config_version":1,"config":{"data_plane_url":"https://dp.example.com","sink":"file","max_object_size_bytes":100,"spool_max_bytes":1000,"batch_size":5,"poll_interval_sec":1,"retry_attempts":2,"retry_backoff_sec":1,"drain_timeout_sec":30,"control_plane_timeout_sec":5,"data_plane_timeout_sec":10,"http_sink_timeout_sec":10,"refresh_after_sec":60}}`))
+	}))
+	t.Cleanup(server.Close)
+	cp, err := NewControlPlane(server.URL, "runtime-token", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot := health.NewSnapshot(
+		health.SourceHeartbeat,
+		health.StatusDegraded,
+		health.ReasonPendingAckBlocked,
+		map[string]health.CheckState{"pending_ack_journal": health.CheckWarning, "control_plane": health.CheckOK},
+	).WithPendingAckCount(2)
+	if _, err := cp.Heartbeat(context.Background(), map[string]string{"runtime": "go"}, snapshot); err != nil {
+		t.Fatal(err)
+	}
+	nodeHealth, ok := body["node_health"].(map[string]any)
+	if !ok {
+		t.Fatalf("missing node_health body: %+v", body)
+	}
+	if nodeHealth["reason_code"] != string(health.ReasonPendingAckBlocked) {
+		t.Fatalf("unexpected node health: %+v", nodeHealth)
+	}
+	if body["metadata"].(map[string]any)["runtime"] != "go" {
+		t.Fatalf("missing metadata: %+v", body)
 	}
 }
 

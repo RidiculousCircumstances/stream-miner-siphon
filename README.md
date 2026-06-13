@@ -22,6 +22,8 @@ V1 is a Control Plane managed node:
 - `run`, `once`, `readiness-check`, and `doctor` load the local state, fetch
   node runtime config from Control Plane, and periodically refresh it by
   `config_version`.
+- Heartbeat sends typed, redacted node health for readiness, local spool,
+  pending acknowledgements, sink, Control Plane, and Data Plane diagnostics.
 - Local paths and sink endpoints remain local node configuration.
 - Official support target is Linux amd64/arm64.
 
@@ -47,7 +49,14 @@ make docker-build VERSION=0.1.0
 
 ## Install On Linux
 
-Copy the Linux binary to `/usr/local/bin/stream-miner-export-consumer`, then run:
+Control Plane can generate a prefilled install bundle with the one-time
+enrollment token and release artifact metadata. In that online path, run the
+generated script on the target host; it downloads the binary, verifies SHA-256,
+writes `/etc/stream-miner/export-consumer.env`, enrolls the node, removes the
+one-time token, and starts the systemd service.
+
+For manual installs, copy the Linux binary to
+`/usr/local/bin/stream-miner-export-consumer`, then run:
 
 ```bash
 sudo BIN_PATH=/usr/local/bin/stream-miner-export-consumer ./scripts/install-linux.sh
@@ -55,6 +64,18 @@ sudoedit /etc/stream-miner/export-consumer.env
 sudo -u stream-miner-export sh -c 'set -a; . /etc/stream-miner/export-consumer.env; set +a; exec /usr/local/bin/stream-miner-export-consumer enroll'
 sudo -u stream-miner-export sh -c 'set -a; . /etc/stream-miner/export-consumer.env; set +a; exec /usr/local/bin/stream-miner-export-consumer readiness-check'
 sudo systemctl enable --now stream-miner-export-consumer
+```
+
+The installer can also download the binary when release metadata is supplied:
+
+```bash
+sudo ARTIFACT_URL=https://releases.example.com/v0.1.0/stream-miner-export-consumer-linux-amd64 \
+  ARTIFACT_SHA256=<sha256> \
+  EXPORT_CONSUMER_CONTROL_PLANE_URL=https://control-plane.example.com \
+  EXPORT_CONSUMER_ENROLLMENT_TOKEN=<one-time-node-enrollment-token> \
+  OVERWRITE_ENV=1 \
+  ENROLL_AFTER_INSTALL=1 \
+  ./scripts/install-linux.sh
 ```
 
 The installer creates:
@@ -78,6 +99,7 @@ stream-miner-export-consumer run
 stream-miner-export-consumer once
 stream-miner-export-consumer readiness-check
 stream-miner-export-consumer doctor
+stream-miner-export-consumer doctor --json
 stream-miner-export-consumer version
 stream-miner-export-consumer install-systemd --env /etc/stream-miner/export-consumer.env
 ```
