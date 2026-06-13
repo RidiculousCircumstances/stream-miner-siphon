@@ -153,11 +153,15 @@ HTTP sink receivers must be idempotent by
   state, spool, output files, and pending-ack SQLite files are private by
   default.
 - Payloads are streamed to a local spool and validated before sink handoff.
-- `pending-ack.sqlite3` is written after sink acceptance and before CP ack.
+- `pending-ack.sqlite3` stores a sink-attempt fence before sink handoff and
+  converts it to a pending-ack row after sink acceptance.
 - On restart, pending acks are flushed before new claims.
 - Startup removes abandoned spool payload files left by process crash. This
   does not remove `pending-ack.sqlite3`; accepted sink writes still recover
   through the pending-ack journal.
+- If a sink accepted a payload but the local journal could not complete the
+  pending-ack row, the node reports `sink_attempt_blocked` and fences duplicate
+  sink writes for that delivery.
 - Recoverable platform, spool, journal, and retryable sink failures leave
   delivery recovery to Control Plane lifecycle.
 - Deterministic payload validation failures and non-retryable sink refusals are

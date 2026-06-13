@@ -2,6 +2,7 @@ package pendingack
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +12,8 @@ import (
 )
 
 const Filename = "pending-ack.sqlite3"
+
+var ErrSinkAttemptPending = errors.New("sink write attempt is already pending local resolution")
 
 type Record struct {
 	DeliveryID       int
@@ -120,7 +123,113 @@ LIMIT ?`, feedAlias, destinationAlias, limit)
 }
 
 func (j *Journal) Upsert(record Record) error {
-	_, err := j.db.Exec(`
+	_, err := j.db.Exec(pendingAckUpsertSQL,
+		record.DeliveryID,
+		record.IdempotencyKey,
+		record.FeedAlias,
+		record.DestinationAlias,
+		nullableInt(record.DatasetID),
+		record.DatasetName,
+		record.SHA256,
+		record.SizeBytes,
+		nullableString(record.ExternalRef),
+		record.ClaimToken,
+		record.CreatedAt,
+		nullableString(record.LastAttemptAt),
+		record.AttemptCount,
+	)
+	if err != nil {
+		return err
+	}
+	return j.protectFiles()
+}
+
+func (j *Journal) BeginSinkAttempt(record Record) error {
+	result, err := j.db.Exec(`
+INSERT INTO sink_attempt (
+  delivery_id,
+  idempotency_key,
+  feed_alias,
+  destination_alias,
+  dataset_id,
+  dataset_name,
+  sha256,
+  size_bytes,
+  claim_token,
+  created_at,
+  last_attempt_at,
+  attempt_count
+)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(delivery_id) DO NOTHING`,
+		record.DeliveryID,
+		record.IdempotencyKey,
+		record.FeedAlias,
+		record.DestinationAlias,
+		nullableInt(record.DatasetID),
+		record.DatasetName,
+		record.SHA256,
+		record.SizeBytes,
+		record.ClaimToken,
+		record.CreatedAt,
+		nullableString(record.LastAttemptAt),
+		record.AttemptCount,
+	)
+	if err != nil {
+		return err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if changed == 0 {
+		return ErrSinkAttemptPending
+	}
+	return j.protectFiles()
+}
+
+func (j *Journal) CompleteSinkAttempt(record Record) error {
+	tx, err := j.db.Begin()
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(pendingAckUpsertSQL,
+		record.DeliveryID,
+		record.IdempotencyKey,
+		record.FeedAlias,
+		record.DestinationAlias,
+		nullableInt(record.DatasetID),
+		record.DatasetName,
+		record.SHA256,
+		record.SizeBytes,
+		nullableString(record.ExternalRef),
+		record.ClaimToken,
+		record.CreatedAt,
+		nullableString(record.LastAttemptAt),
+		record.AttemptCount,
+	); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM sink_attempt WHERE delivery_id = ?`, record.DeliveryID); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	return j.protectFiles()
+}
+
+func (j *Journal) DeleteSinkAttempt(deliveryID int) error {
+	_, err := j.db.Exec(`DELETE FROM sink_attempt WHERE delivery_id = ?`, deliveryID)
+	if err != nil {
+		return err
+	}
+	return j.protectFiles()
+}
+
+const pendingAckUpsertSQL = `
 INSERT INTO pending_ack (
   delivery_id,
   idempotency_key,
@@ -146,26 +255,7 @@ ON CONFLICT(delivery_id) DO UPDATE SET
   sha256 = excluded.sha256,
   size_bytes = excluded.size_bytes,
   external_ref = excluded.external_ref,
-  claim_token = excluded.claim_token`,
-		record.DeliveryID,
-		record.IdempotencyKey,
-		record.FeedAlias,
-		record.DestinationAlias,
-		nullableInt(record.DatasetID),
-		record.DatasetName,
-		record.SHA256,
-		record.SizeBytes,
-		nullableString(record.ExternalRef),
-		record.ClaimToken,
-		record.CreatedAt,
-		nullableString(record.LastAttemptAt),
-		record.AttemptCount,
-	)
-	if err != nil {
-		return err
-	}
-	return j.protectFiles()
-}
+  claim_token = excluded.claim_token`
 
 func (j *Journal) MarkAttempt(deliveryID int, attemptedAt string) error {
 	_, err := j.db.Exec(
@@ -197,6 +287,15 @@ func (j *Journal) Delete(deliveryID int) error {
 
 func (j *Journal) Count() (int, error) {
 	row := j.db.QueryRow(`SELECT COUNT(*) FROM pending_ack`)
+	var count int
+	if err := row.Scan(&count); err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
+func (j *Journal) SinkAttemptCount() (int, error) {
+	row := j.db.QueryRow(`SELECT COUNT(*) FROM sink_attempt`)
 	var count int
 	if err := row.Scan(&count); err != nil {
 		return 0, err
@@ -246,6 +345,24 @@ CREATE TABLE IF NOT EXISTS pending_ack (
   sha256 TEXT NOT NULL,
   size_bytes INTEGER NOT NULL CHECK (size_bytes >= 0),
   external_ref TEXT,
+  claim_token TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  last_attempt_at TEXT,
+  attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count >= 0)
+)`)
+	if err != nil {
+		return err
+	}
+	_, err = j.db.Exec(`
+CREATE TABLE IF NOT EXISTS sink_attempt (
+  delivery_id INTEGER PRIMARY KEY,
+  idempotency_key TEXT NOT NULL,
+  feed_alias TEXT NOT NULL,
+  destination_alias TEXT NOT NULL,
+  dataset_id INTEGER,
+  dataset_name TEXT NOT NULL,
+  sha256 TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL CHECK (size_bytes >= 0),
   claim_token TEXT NOT NULL,
   created_at TEXT NOT NULL,
   last_attempt_at TEXT,

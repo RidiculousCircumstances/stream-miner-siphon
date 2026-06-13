@@ -24,7 +24,8 @@ func Check(ctx context.Context, cfg config.Config, cp ControlPlane, dp DataPlane
 	checks := map[string]health.CheckState{}
 	checks["spool"] = directoryCheck(cfg.SpoolDir)
 	pendingAckCount := 0
-	checks["pending_ack_journal"], pendingAckCount = pendingAckJournalCheck(cfg.SpoolDir)
+	pendingSinkAttemptCount := 0
+	checks["pending_ack_journal"], pendingAckCount, pendingSinkAttemptCount = pendingAckJournalCheck(cfg.SpoolDir)
 	if cfg.Sink == config.SinkFile {
 		checks["file_sink"] = directoryCheck(cfg.FileDir)
 	} else if cfg.Sink == config.SinkHTTP {
@@ -42,7 +43,9 @@ func Check(ctx context.Context, cfg config.Config, cp ControlPlane, dp DataPlane
 	} else {
 		checks["data_plane"] = health.CheckOK
 	}
-	snapshot := health.SnapshotFromChecks(source, checks).WithPendingAckCount(pendingAckCount)
+	snapshot := health.SnapshotFromChecks(source, checks).
+		WithPendingAckCount(pendingAckCount).
+		WithPendingSinkAttemptCount(pendingSinkAttemptCount)
 	if failed(checks) {
 		return snapshot, fmt.Errorf("export consumer node is not ready")
 	}
@@ -66,23 +69,27 @@ func directoryCheck(path string) health.CheckState {
 	return health.CheckOK
 }
 
-func pendingAckJournalCheck(spoolDir string) (health.CheckState, int) {
+func pendingAckJournalCheck(spoolDir string) (health.CheckState, int, int) {
 	journal, err := pendingack.OpenInSpoolDir(spoolDir)
 	if err != nil {
-		return health.CheckFailed, 0
+		return health.CheckFailed, 0, 0
 	}
 	defer journal.Close()
 	if err := journal.EnsureWritable(); err != nil {
-		return health.CheckFailed, 0
+		return health.CheckFailed, 0, 0
 	}
 	count, err := journal.Count()
 	if err != nil {
-		return health.CheckFailed, 0
+		return health.CheckFailed, 0, 0
 	}
-	if count > 0 {
-		return health.CheckWarning, count
+	sinkAttemptCount, err := journal.SinkAttemptCount()
+	if err != nil {
+		return health.CheckFailed, 0, 0
 	}
-	return health.CheckOK, count
+	if count > 0 || sinkAttemptCount > 0 {
+		return health.CheckWarning, count, sinkAttemptCount
+	}
+	return health.CheckOK, count, sinkAttemptCount
 }
 
 func httpSinkCheck(raw string) health.CheckState {

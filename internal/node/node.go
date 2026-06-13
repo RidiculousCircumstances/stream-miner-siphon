@@ -276,10 +276,28 @@ func (n *Node) processClaim(ctx context.Context, claim api.ClaimedDelivery, gran
 	if err := n.journal.EnsureWritable(); err != nil {
 		return n.recoverableClaimFailure(deliveryID, "ack", err)
 	}
+	pendingRecord := pendingack.NewRecord(
+		deliveryID,
+		idempotency.Key(*envelope),
+		envelope.FeedAlias,
+		envelope.DestinationAlias,
+		envelope.Delivery.DatasetID,
+		envelope.DatasetName,
+		grant.SHA256,
+		grant.SizeBytes,
+		nil,
+		claim.ClaimToken,
+	)
+	if err := n.journal.BeginSinkAttempt(pendingRecord); err != nil {
+		return n.recoverableClaimFailure(deliveryID, "sink_write", err)
+	}
 	externalRef, err := n.retryString(ctx, "sink_write", func() (string, error) {
 		return n.sink.Write(ctx, *envelope, grant, downloaded)
 	})
 	if err != nil {
+		if deleteErr := n.journal.DeleteSinkAttempt(deliveryID); deleteErr != nil {
+			return n.recoverableClaimFailure(deliveryID, "ack", deleteErr)
+		}
 		var sinkErr sink.Error
 		if errors.As(err, &sinkErr) && !sinkErr.Retryable {
 			n.logger.Error("export delivery sink rejected payload", "delivery_id", deliveryID, "error", err)
@@ -290,18 +308,8 @@ func (n *Node) processClaim(ctx context.Context, claim api.ClaimedDelivery, gran
 	}
 	n.logOperation("sink_write", "success", "", deliveryID)
 
-	if err := n.journal.Upsert(pendingack.NewRecord(
-		deliveryID,
-		idempotency.Key(*envelope),
-		envelope.FeedAlias,
-		envelope.DestinationAlias,
-		envelope.Delivery.DatasetID,
-		envelope.DatasetName,
-		grant.SHA256,
-		grant.SizeBytes,
-		stringPtr(externalRef),
-		claim.ClaimToken,
-	)); err != nil {
+	pendingRecord.ExternalRef = stringPtr(externalRef)
+	if err := n.journal.CompleteSinkAttempt(pendingRecord); err != nil {
 		return n.recoverableClaimFailure(deliveryID, "ack", err)
 	}
 	return claimResult{
@@ -545,6 +553,9 @@ func failureReason(err error) string {
 	}
 	if isPayloadValidation(err) {
 		return reasonChecksum
+	}
+	if errors.Is(err, pendingack.ErrSinkAttemptPending) {
+		return reasonPendingAckJournal
 	}
 	var capacity spool.CapacityError
 	if errors.As(err, &capacity) {

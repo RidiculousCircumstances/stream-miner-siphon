@@ -23,6 +23,7 @@ const (
 	ReasonSpoolPressure           Reason = "spool_pressure"
 	ReasonJournalUnwritable       Reason = "journal_unwritable"
 	ReasonPendingAckBlocked       Reason = "pending_ack_blocked"
+	ReasonSinkAttemptBlocked      Reason = "sink_attempt_blocked"
 	ReasonRateLimited             Reason = "rate_limited"
 	ReasonUnknown                 Reason = "unknown"
 )
@@ -46,17 +47,18 @@ const (
 )
 
 type Snapshot struct {
-	Status                 Status                `json:"status"`
-	ReasonCode             Reason                `json:"reason_code"`
-	ObservedAt             time.Time             `json:"observed_at"`
-	Source                 Source                `json:"source"`
-	Summary                string                `json:"summary"`
-	NextAction             *string               `json:"next_action,omitempty"`
-	Checks                 map[string]CheckState `json:"checks"`
-	PendingAckCount        *int                  `json:"pending_ack_count,omitempty"`
-	PendingAckOldestAgeSec *int                  `json:"pending_ack_oldest_age_sec,omitempty"`
-	SpoolUsedBytes         *int64                `json:"spool_used_bytes,omitempty"`
-	SpoolLimitBytes        *int64                `json:"spool_limit_bytes,omitempty"`
+	Status                  Status                `json:"status"`
+	ReasonCode              Reason                `json:"reason_code"`
+	ObservedAt              time.Time             `json:"observed_at"`
+	Source                  Source                `json:"source"`
+	Summary                 string                `json:"summary"`
+	NextAction              *string               `json:"next_action,omitempty"`
+	Checks                  map[string]CheckState `json:"checks"`
+	PendingAckCount         *int                  `json:"pending_ack_count,omitempty"`
+	PendingAckOldestAgeSec  *int                  `json:"pending_ack_oldest_age_sec,omitempty"`
+	PendingSinkAttemptCount *int                  `json:"pending_sink_attempt_count,omitempty"`
+	SpoolUsedBytes          *int64                `json:"spool_used_bytes,omitempty"`
+	SpoolLimitBytes         *int64                `json:"spool_limit_bytes,omitempty"`
 }
 
 func NewSnapshot(source Source, status Status, reason Reason, checks map[string]CheckState) Snapshot {
@@ -111,6 +113,16 @@ func (s Snapshot) WithPendingAckCount(count int) Snapshot {
 	return s
 }
 
+func (s Snapshot) WithPendingSinkAttemptCount(count int) Snapshot {
+	s.PendingSinkAttemptCount = intPtr(count)
+	if count > 0 {
+		s.Status = StatusBlocked
+		s.ReasonCode = ReasonSinkAttemptBlocked
+		s.Summary, s.NextAction = message(ReasonSinkAttemptBlocked)
+	}
+	return s
+}
+
 func (s Snapshot) WithSpoolUsage(usedBytes int64, limitBytes int64) Snapshot {
 	s.SpoolUsedBytes = int64Ptr(usedBytes)
 	s.SpoolLimitBytes = int64Ptr(limitBytes)
@@ -137,6 +149,8 @@ func message(reason Reason) (string, *string) {
 		return "The pending acknowledgement journal is not writable.", optional("Check local state permissions and disk health.")
 	case ReasonPendingAckBlocked:
 		return "Pending acknowledgements are waiting to be flushed.", optional("Check Control Plane reachability and ack endpoint health.")
+	case ReasonSinkAttemptBlocked:
+		return "A sink write outcome is unresolved in the local journal.", optional("Verify downstream idempotency, then inspect the pending acknowledgement journal.")
 	case ReasonRateLimited:
 		return "Consumer node traffic is being rate limited.", optional("Wait for retry-after or adjust export consumer limits.")
 	default:

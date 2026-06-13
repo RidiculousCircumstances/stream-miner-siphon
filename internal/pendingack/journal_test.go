@@ -1,6 +1,7 @@
 package pendingack
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -78,6 +79,56 @@ func TestJournalPersistsAcrossReopen(t *testing.T) {
 	}
 	if rows[0].ExternalRef == nil || *rows[0].ExternalRef != externalRef {
 		t.Fatalf("expected external ref to persist, got %+v", rows[0].ExternalRef)
+	}
+}
+
+func TestJournalFencesSinkAttemptUntilCompleted(t *testing.T) {
+	path := filepath.Join(t.TempDir(), Filename)
+	journal, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := NewRecord(5, "key-5", "orders", "warehouse-main", nil, "orders.json", "sha", 7, nil, "claim")
+	if err := journal.BeginSinkAttempt(record); err != nil {
+		t.Fatal(err)
+	}
+	if err := journal.BeginSinkAttempt(record); !errors.Is(err, ErrSinkAttemptPending) {
+		t.Fatalf("expected pending sink attempt fence, got %v", err)
+	}
+	if err := journal.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	attempts, err := reopened.SinkAttemptCount()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 1 {
+		t.Fatalf("expected sink attempt to persist, got %d", attempts)
+	}
+	externalRef := "sink://orders/5"
+	record.ExternalRef = &externalRef
+	if err := reopened.CompleteSinkAttempt(record); err != nil {
+		t.Fatal(err)
+	}
+	attempts, err = reopened.SinkAttemptCount()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 0 {
+		t.Fatalf("expected sink attempt to clear after completion, got %d", attempts)
+	}
+	rows, err := reopened.List("orders", "warehouse-main", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].DeliveryID != 5 || rows[0].ExternalRef == nil || *rows[0].ExternalRef != externalRef {
+		t.Fatalf("expected completed sink attempt to become pending ack, got %+v", rows)
 	}
 }
 

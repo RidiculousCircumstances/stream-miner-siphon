@@ -211,7 +211,7 @@ func TestRunOnceKeepsJournalRowWhenAckBatchFailsAfterSink(t *testing.T) {
 	}
 }
 
-func TestRunOnceDoesNotRejectWhenJournalUpsertFailsAfterSink(t *testing.T) {
+func TestRunOnceFencesDuplicateSinkWriteWhenJournalCompletionFailsAfterSink(t *testing.T) {
 	payload := []byte("payload")
 	envelope := testEnvelope(1)
 	cp := &fakeCP{
@@ -223,7 +223,7 @@ func TestRunOnceDoesNotRejectWhenJournalUpsertFailsAfterSink(t *testing.T) {
 		Grants: []api.DownloadGrantBatchItem{{DeliveryID: 1, Grant: testGrant(payload)}},
 	}, payload: payload}
 	var consumer *Node
-	writer := callbackSink{onWrite: func() {
+	writer := &recordingCallbackSink{onWrite: func() {
 		_ = consumer.journal.Close()
 	}}
 	consumer = newTestNode(t, cp, dp, writer)
@@ -236,6 +236,37 @@ func TestRunOnceDoesNotRejectWhenJournalUpsertFailsAfterSink(t *testing.T) {
 	}
 	if len(cp.rejects) != 0 || len(cp.ackRequests) != 0 {
 		t.Fatalf("expected no ack/reject after local journal failure, acks=%+v rejects=%+v", cp.ackRequests, cp.rejects)
+	}
+
+	reopened, err := pendingack.OpenInSpoolDir(consumer.spool.RootDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempts, err := reopened.SinkAttemptCount()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 1 {
+		t.Fatalf("expected unresolved sink attempt to remain, got %d", attempts)
+	}
+	recovered, err := New(consumer.cfg, cp, dp, writer, consumer.spool, reopened, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = recovered.Close() })
+
+	result, err = recovered.RunOnce(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Progressed != 0 {
+		t.Fatalf("unresolved sink attempt must remain recoverable, got %+v", result)
+	}
+	if writer.writeCount != 1 {
+		t.Fatalf("unresolved sink attempt must fence duplicate sink writes, got %d writes", writer.writeCount)
+	}
+	if len(cp.rejects) != 0 || len(cp.ackRequests) != 0 {
+		t.Fatalf("expected no ack/reject while sink attempt is unresolved, acks=%+v rejects=%+v", cp.ackRequests, cp.rejects)
 	}
 }
 
@@ -622,6 +653,21 @@ func (s callbackSink) Write(context.Context, api.DeliveryEnvelope, api.DownloadG
 }
 
 func (s callbackSink) Close() error { return nil }
+
+type recordingCallbackSink struct {
+	writeCount int
+	onWrite    func()
+}
+
+func (s *recordingCallbackSink) Write(context.Context, api.DeliveryEnvelope, api.DownloadGrant, spool.Payload) (string, error) {
+	s.writeCount++
+	if s.onWrite != nil {
+		s.onWrite()
+	}
+	return "external-ref", nil
+}
+
+func (s *recordingCallbackSink) Close() error { return nil }
 
 type ackCall struct {
 	DeliveryID  int
