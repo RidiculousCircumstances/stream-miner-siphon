@@ -52,6 +52,9 @@ func Save(path string, state NodeState) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
+	if err := chmodStateDir(dir); err != nil {
+		return err
+	}
 	tmp, err := os.CreateTemp(dir, ".node-state-*.tmp")
 	if err != nil {
 		return err
@@ -83,6 +86,13 @@ func Save(path string, state NodeState) error {
 	}
 	removeTemp = false
 	return nil
+}
+
+func chmodStateDir(dir string) error {
+	if dir == "." || dir == string(filepath.Separator) {
+		return nil
+	}
+	return os.Chmod(dir, 0o700)
 }
 
 func Exists(path string) bool {

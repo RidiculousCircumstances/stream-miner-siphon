@@ -5,6 +5,8 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+User=stream-miner-export
+Group=stream-miner-export
 EnvironmentFile=/etc/stream-miner/export-consumer.env
 ExecStartPre=/usr/local/bin/stream-miner-export-consumer readiness-check
 ExecStart=/usr/local/bin/stream-miner-export-consumer run
@@ -12,8 +14,8 @@ Restart=always
 RestartSec=5
 TimeoutStopSec=330
 KillSignal=SIGTERM
+UMask=0077
 NoNewPrivileges=true
 
 [Install]
 WantedBy=multi-user.target
-

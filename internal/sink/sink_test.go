@@ -43,6 +43,33 @@ func TestFileSinkIsIdempotentByTargetChecksum(t *testing.T) {
 	}
 }
 
+func TestFileSinkUsesPrivateOutputPermissions(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "output")
+	if err := os.MkdirAll(root, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(root, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	fileSink, err := NewFile(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte("payload")
+	payloadPath := filepath.Join(t.TempDir(), "payload")
+	if err := os.WriteFile(payloadPath, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	target, err := fileSink.Write(context.Background(), envelope(), grantFor(payload), spool.Payload{Path: payloadPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	assertMode(t, root, 0o700)
+	assertMode(t, filepath.Dir(target), 0o700)
+	assertMode(t, target, 0o600)
+}
+
 func TestFileSinkRejectsChecksumDrift(t *testing.T) {
 	root := t.TempDir()
 	fileSink, err := NewFile(root)
@@ -65,6 +92,17 @@ func TestFileSinkRejectsChecksumDrift(t *testing.T) {
 	var sinkErr Error
 	if !errors.As(err, &sinkErr) || sinkErr.Retryable {
 		t.Fatalf("expected non-retryable sink error, got %T %v", err, err)
+	}
+}
+
+func assertMode(t *testing.T, path string, expected os.FileMode) {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != expected {
+		t.Fatalf("%s mode: expected %o, got %o", path, expected, info.Mode().Perm())
 	}
 }
 

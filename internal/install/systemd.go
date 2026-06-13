@@ -8,10 +8,11 @@ import (
 )
 
 const defaultUnitPath = "/etc/systemd/system/stream-miner-export-consumer.service"
+const defaultEnvPath = "/etc/stream-miner/export-consumer.env"
 
 type SystemdOptions struct {
 	BinaryPath string
-	ConfigPath string
+	EnvPath    string
 	UnitPath   string
 	User       string
 	Group      string
@@ -21,8 +22,11 @@ func WriteSystemdUnit(options SystemdOptions) (string, error) {
 	if strings.TrimSpace(options.BinaryPath) == "" {
 		return "", fmt.Errorf("binary path is required")
 	}
-	if strings.TrimSpace(options.ConfigPath) == "" {
-		return "", fmt.Errorf("config path is required")
+	if options.EnvPath == "" {
+		options.EnvPath = defaultEnvPath
+	}
+	if strings.TrimSpace(options.EnvPath) == "" {
+		return "", fmt.Errorf("environment file path is required")
 	}
 	if options.UnitPath == "" {
 		options.UnitPath = defaultUnitPath
@@ -42,17 +46,19 @@ Wants=network-online.target
 Type=simple
 User=%s
 Group=%s
-ExecStartPre=%s --config %s readiness-check
-ExecStart=%s --config %s run
+EnvironmentFile=%s
+ExecStartPre=%s readiness-check
+ExecStart=%s run
 Restart=always
 RestartSec=5
 TimeoutStopSec=330
 KillSignal=SIGTERM
+UMask=0077
 NoNewPrivileges=true
 
 [Install]
 WantedBy=multi-user.target
-`, options.User, options.Group, options.BinaryPath, options.ConfigPath, options.BinaryPath, options.ConfigPath)
+`, options.User, options.Group, options.EnvPath, options.BinaryPath, options.BinaryPath)
 	if err := os.MkdirAll(filepath.Dir(options.UnitPath), 0o755); err != nil {
 		return "", err
 	}

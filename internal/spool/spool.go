@@ -58,6 +58,9 @@ func New(rootDir string, maxObjectSizeBytes int64, maxSpoolBytes int64) (*Spool,
 	if err := os.MkdirAll(rootDir, 0o700); err != nil {
 		return nil, err
 	}
+	if err := os.Chmod(rootDir, 0o700); err != nil {
+		return nil, err
+	}
 	if err := cleanupTemporaryPayloads(rootDir); err != nil {
 		return nil, err
 	}
@@ -158,6 +161,9 @@ func (s *Spool) Download(
 		previousSize = stat.Size()
 	}
 	if err := os.Rename(tmpPath, finalPath); err != nil {
+		return Payload{}, err
+	}
+	if err := os.Chmod(finalPath, 0o600); err != nil {
 		return Payload{}, err
 	}
 	s.mu.Lock()

@@ -43,6 +43,9 @@ func NewFile(rootDir string) (*File, error) {
 	if err := os.MkdirAll(rootDir, 0o700); err != nil {
 		return nil, err
 	}
+	if err := os.Chmod(rootDir, 0o700); err != nil {
+		return nil, err
+	}
 	return &File{rootDir: rootDir}, nil
 }
 
@@ -57,6 +60,9 @@ func (s *File) Write(ctx context.Context, envelope api.DeliveryEnvelope, grant a
 	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
 		return "", err
 	}
+	if err := os.Chmod(filepath.Dir(target), 0o700); err != nil {
+		return "", err
+	}
 	if _, err := os.Stat(target); err == nil {
 		sum, err := fileSHA256(target)
 		if err != nil {
@@ -64,6 +70,9 @@ func (s *File) Write(ctx context.Context, envelope api.DeliveryEnvelope, grant a
 		}
 		if sum != grant.SHA256 {
 			return "", Error{Message: "file sink target exists with different checksum", Retryable: false}
+		}
+		if err := os.Chmod(target, 0o600); err != nil {
+			return "", err
 		}
 		return target, nil
 	}
@@ -74,6 +83,9 @@ func (s *File) Write(ctx context.Context, envelope api.DeliveryEnvelope, grant a
 	}
 	if err := os.Rename(tmp, target); err != nil {
 		_ = os.Remove(tmp)
+		return "", err
+	}
+	if err := os.Chmod(target, 0o600); err != nil {
 		return "", err
 	}
 	return target, nil

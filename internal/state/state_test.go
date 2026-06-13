@@ -8,6 +8,12 @@ import (
 
 func TestStateSaveLoadRoundTripWithPrivatePermissions(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "nested", "node-state.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Dir(path), 0o777); err != nil {
+		t.Fatal(err)
+	}
 	expected := NodeState{
 		NodeID:        7,
 		NodeAlias:     "node-a",
@@ -33,5 +39,12 @@ func TestStateSaveLoadRoundTripWithPrivatePermissions(t *testing.T) {
 	}
 	if info.Mode().Perm() != 0o600 {
 		t.Fatalf("state file must be 0600, got %o", info.Mode().Perm())
+	}
+	dirInfo, err := os.Stat(filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dirInfo.Mode().Perm() != 0o700 {
+		t.Fatalf("state directory must be 0700, got %o", dirInfo.Mode().Perm())
 	}
 }

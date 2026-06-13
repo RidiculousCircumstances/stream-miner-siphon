@@ -29,7 +29,8 @@ type Record struct {
 }
 
 type Journal struct {
-	db *sql.DB
+	db   *sql.DB
+	path string
 }
 
 func OpenInSpoolDir(spoolDir string) (*Journal, error) {
@@ -43,16 +44,22 @@ func Open(path string) (*Journal, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
+	if err := chmodJournalDir(filepath.Dir(path)); err != nil {
+		return nil, err
+	}
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		return nil, err
 	}
-	journal := &Journal{db: db}
+	journal := &Journal{db: db, path: path}
 	if err := journal.ensureSchema(); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
-	_ = os.Chmod(path, 0o600)
+	if err := journal.protectFiles(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	return journal, nil
 }
 
@@ -71,7 +78,7 @@ func (j *Journal) EnsureWritable() error {
 	if err := tx.Rollback(); err != nil {
 		return fmt.Errorf("pending ack journal rollback failed: %w", err)
 	}
-	return nil
+	return j.protectFiles()
 }
 
 func (j *Journal) List(feedAlias string, destinationAlias string, limit int) ([]Record, error) {
@@ -154,7 +161,10 @@ ON CONFLICT(delivery_id) DO UPDATE SET
 		nullableString(record.LastAttemptAt),
 		record.AttemptCount,
 	)
-	return err
+	if err != nil {
+		return err
+	}
+	return j.protectFiles()
 }
 
 func (j *Journal) MarkAttempt(deliveryID int, attemptedAt string) error {
@@ -163,17 +173,26 @@ func (j *Journal) MarkAttempt(deliveryID int, attemptedAt string) error {
 		attemptedAt,
 		deliveryID,
 	)
-	return err
+	if err != nil {
+		return err
+	}
+	return j.protectFiles()
 }
 
 func (j *Journal) UpdateClaimToken(deliveryID int, claimToken string) error {
 	_, err := j.db.Exec(`UPDATE pending_ack SET claim_token = ? WHERE delivery_id = ?`, claimToken, deliveryID)
-	return err
+	if err != nil {
+		return err
+	}
+	return j.protectFiles()
 }
 
 func (j *Journal) Delete(deliveryID int) error {
 	_, err := j.db.Exec(`DELETE FROM pending_ack WHERE delivery_id = ?`, deliveryID)
-	return err
+	if err != nil {
+		return err
+	}
+	return j.protectFiles()
 }
 
 func (j *Journal) Count() (int, error) {
@@ -233,6 +252,29 @@ CREATE TABLE IF NOT EXISTS pending_ack (
   attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count >= 0)
 )`)
 	return err
+}
+
+func (j *Journal) protectFiles() error {
+	for _, path := range []string{j.path, j.path + "-wal", j.path + "-shm"} {
+		if err := chmodIfExists(path, 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func chmodIfExists(path string, mode os.FileMode) error {
+	if err := os.Chmod(path, mode); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
+func chmodJournalDir(dir string) error {
+	if dir == "." || dir == string(filepath.Separator) {
+		return nil
+	}
+	return os.Chmod(dir, 0o700)
 }
 
 type scanner interface {

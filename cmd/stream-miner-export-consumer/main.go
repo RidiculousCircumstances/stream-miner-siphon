@@ -363,7 +363,7 @@ func nodeMetadata() map[string]string {
 
 func runInstallSystemd(args []string) error {
 	flags := flag.NewFlagSet("install-systemd", flag.ContinueOnError)
-	configPath := flags.String("config", "/etc/stream-miner/export-consumer.yaml", "config file path")
+	envPath := flags.String("env", "/etc/stream-miner/export-consumer.env", "systemd EnvironmentFile path")
 	binaryPath := flags.String("binary", "/usr/local/bin/stream-miner-export-consumer", "binary path")
 	unitPath := flags.String("unit", "", "systemd unit path")
 	user := flags.String("user", "", "service user")
@@ -373,7 +373,7 @@ func runInstallSystemd(args []string) error {
 	}
 	path, err := install.WriteSystemdUnit(install.SystemdOptions{
 		BinaryPath: *binaryPath,
-		ConfigPath: *configPath,
+		EnvPath:    *envPath,
 		UnitPath:   *unitPath,
 		User:       *user,
 		Group:      *group,
@@ -445,7 +445,7 @@ Usage:
   stream-miner-export-consumer [--config node.yaml] readiness-check
   stream-miner-export-consumer [--config node.yaml] doctor
   stream-miner-export-consumer version
-  stream-miner-export-consumer install-systemd --config /etc/stream-miner/export-consumer.yaml
+  stream-miner-export-consumer install-systemd --env /etc/stream-miner/export-consumer.env
 
 Legacy flags:
   stream-miner-export-consumer --once

@@ -37,6 +37,28 @@ func TestDownloadValidatesAndCleansPayload(t *testing.T) {
 	}
 }
 
+func TestDownloadUsesPrivateSpoolPermissions(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "spool")
+	if err := os.MkdirAll(root, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(root, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte("payload")
+	spooler, err := New(root, 1024, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verified, err := spooler.Download(context.Background(), 12, grantFor(payload), readerFor(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer spooler.Cleanup(&verified)
+	assertMode(t, root, 0o700)
+	assertMode(t, verified.Path, 0o600)
+}
+
 func TestNewCleansAbandonedTemporaryPayloads(t *testing.T) {
 	root := t.TempDir()
 	leftover := filepath.Join(root, ".delivery-1.123.tmp")
@@ -48,6 +70,17 @@ func TestNewCleansAbandonedTemporaryPayloads(t *testing.T) {
 	}
 	if _, err := os.Stat(leftover); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected abandoned temporary payload cleanup, got %v", err)
+	}
+}
+
+func assertMode(t *testing.T, path string, expected os.FileMode) {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != expected {
+		t.Fatalf("%s mode: expected %o, got %o", path, expected, info.Mode().Perm())
 	}
 }
 
@@ -84,6 +117,47 @@ func TestDownloadRejectsChecksumMismatch(t *testing.T) {
 	var validation PayloadValidationError
 	if !errors.As(err, &validation) {
 		t.Fatalf("expected validation error, got %T %v", err, err)
+	}
+}
+
+func TestDownloadRejectsGrantAboveMaxObjectSizeBeforeOpening(t *testing.T) {
+	payload := []byte("payload")
+	grant := grantFor(payload)
+	spooler, err := New(t.TempDir(), int64(len(payload)-1), 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened := false
+	_, err = spooler.Download(context.Background(), 12, grant, func(context.Context, api.DownloadGrant) (io.ReadCloser, error) {
+		opened = true
+		return io.NopCloser(bytes.NewReader(payload)), nil
+	})
+	var validation PayloadValidationError
+	if !errors.As(err, &validation) {
+		t.Fatalf("expected validation error, got %T %v", err, err)
+	}
+	if opened {
+		t.Fatal("download grant above max object size must fail before opening the grant")
+	}
+}
+
+func TestDownloadRejectsWhenSpoolCapacityWouldBeExceeded(t *testing.T) {
+	firstPayload := []byte("payload")
+	secondPayload := []byte("data")
+	spooler, err := New(t.TempDir(), 1024, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := spooler.Download(context.Background(), 1, grantFor(firstPayload), readerFor(firstPayload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer spooler.Cleanup(&first)
+
+	_, err = spooler.Download(context.Background(), 2, grantFor(secondPayload), readerFor(secondPayload))
+	var capacity CapacityError
+	if !errors.As(err, &capacity) {
+		t.Fatalf("expected capacity error, got %T %v", err, err)
 	}
 }
 

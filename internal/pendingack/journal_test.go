@@ -1,6 +1,10 @@
 package pendingack
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestJournalPersistsPendingAckLifecycle(t *testing.T) {
 	journal, err := OpenInSpoolDir(t.TempDir())
@@ -42,5 +46,80 @@ func TestJournalPersistsPendingAckLifecycle(t *testing.T) {
 	}
 	if count != 0 {
 		t.Fatalf("expected empty journal, got %d", count)
+	}
+}
+
+func TestJournalPersistsAcrossReopen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), Filename)
+	journal, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	externalRef := "file:///dataset.json"
+	record := NewRecord(2, "key-2", "orders", "warehouse-main", nil, "orders.json", "sha", 7, &externalRef, "claim")
+	if err := journal.Upsert(record); err != nil {
+		t.Fatal(err)
+	}
+	if err := journal.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	rows, err := reopened.List("orders", "warehouse-main", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].DeliveryID != 2 || rows[0].ClaimToken != "claim" {
+		t.Fatalf("unexpected reopened rows: %+v", rows)
+	}
+	if rows[0].ExternalRef == nil || *rows[0].ExternalRef != externalRef {
+		t.Fatalf("expected external ref to persist, got %+v", rows[0].ExternalRef)
+	}
+}
+
+func TestJournalUsesPrivatePermissions(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "spool")
+	if err := os.MkdirAll(dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, Filename)
+	journal, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	externalRef := "file:///dataset.json"
+	if err := journal.Upsert(NewRecord(3, "key-3", "orders", "warehouse-main", nil, "orders.json", "sha", 7, &externalRef, "claim")); err != nil {
+		t.Fatal(err)
+	}
+	if err := journal.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	assertMode(t, dir, 0o700)
+	assertMode(t, path, 0o600)
+	for _, sidecar := range []string{path + "-wal", path + "-shm"} {
+		if _, err := os.Stat(sidecar); err == nil {
+			assertMode(t, sidecar, 0o600)
+		} else if !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+	}
+}
+
+func assertMode(t *testing.T, path string, expected os.FileMode) {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != expected {
+		t.Fatalf("%s mode: expected %o, got %o", path, expected, info.Mode().Perm())
 	}
 }

@@ -107,6 +107,47 @@ func TestRunOnceLeavesRetryableSinkFailureRecoverable(t *testing.T) {
 	}
 }
 
+func TestRunOnceLeavesSpoolCapacityFailureRecoverable(t *testing.T) {
+	payload := []byte("payload")
+	envelope := testEnvelope(2)
+	cp := &fakeCP{
+		claimBatch: api.ClaimBatchResponse{
+			Claims: []api.ClaimedDelivery{{Envelope: &envelope, ClaimToken: "claim-2"}},
+		},
+	}
+	dp := &fakeDP{grantBatch: api.DownloadGrantBatchResponse{
+		Grants: []api.DownloadGrantBatchItem{{DeliveryID: 2, Grant: testGrant(payload)}},
+	}, payload: payload}
+	writer := &recordingSink{}
+	consumer := newTestNodeWithSpool(t, cp, dp, writer, 1024, int64(len(payload)+1))
+	preloaded, err := consumer.spool.Download(
+		context.Background(),
+		1,
+		testGrant(payload),
+		func(context.Context, api.DownloadGrant) (io.ReadCloser, error) {
+			return io.NopCloser(bytes.NewReader(payload)), nil
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer consumer.spool.Cleanup(&preloaded)
+
+	result, err := consumer.RunOnce(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Progressed != 0 {
+		t.Fatalf("spool capacity failure must be recoverable, got %+v", result)
+	}
+	if writer.writeCount != 0 {
+		t.Fatalf("spool capacity failure must not reach sink, got %d writes", writer.writeCount)
+	}
+	if len(cp.rejects) != 0 || len(cp.ackRequests) != 0 {
+		t.Fatalf("expected no ack/reject for spool capacity error, acks=%+v rejects=%+v", cp.ackRequests, cp.rejects)
+	}
+}
+
 func TestRunOnceRejectsChecksumMismatchBeforeSink(t *testing.T) {
 	envelope := testEnvelope(1)
 	cp := &fakeCP{
@@ -235,6 +276,57 @@ func TestRunOnceFlushesPendingAckBeforeNewClaims(t *testing.T) {
 	}
 }
 
+func TestRunOnceStopsBeforeNewClaimsWhenPendingAckFlushFails(t *testing.T) {
+	envelope := testEnvelope(7)
+	nextEnvelope := testEnvelope(8)
+	cp := &fakeCP{
+		ackBatchErr: client.APIError{StatusCode: 503, Retryable: true, RetryAfterSec: intPtr(3), Message: "ack unavailable"},
+		claimBatch: api.ClaimBatchResponse{
+			Claims: []api.ClaimedDelivery{{Envelope: &nextEnvelope, ClaimToken: "claim-8"}},
+		},
+	}
+	dp := &fakeDP{}
+	writer := &recordingSink{}
+	consumer := newTestNode(t, cp, dp, writer)
+	externalRef := "file:///already-written"
+	err := consumer.journal.Upsert(pendingack.NewRecord(
+		7,
+		idempotency.Key(envelope),
+		envelope.FeedAlias,
+		envelope.DestinationAlias,
+		envelope.Delivery.DatasetID,
+		envelope.DatasetName,
+		"sha",
+		7,
+		&externalRef,
+		"claim-7",
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := consumer.RunOnce(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Progressed != 0 || result.RetryAfterSec == nil || *result.RetryAfterSec != 3 {
+		t.Fatalf("expected retryable pending ack flush failure, got %+v", result)
+	}
+	if cp.claimBatchCalls != 0 {
+		t.Fatalf("pending ack flush failure must stop before new claims, got %d claim calls", cp.claimBatchCalls)
+	}
+	if writer.writeCount != 0 {
+		t.Fatalf("pending ack flush failure must not rewrite sink, got %d writes", writer.writeCount)
+	}
+	count, err := consumer.journal.Count()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("pending ack row must remain after ack failure, got %d", count)
+	}
+}
+
 func TestRunOnceReclaimsPendingAckWhenStoredClaimTokenIsStale(t *testing.T) {
 	envelope := testEnvelope(7)
 	cp := &fakeCP{
@@ -345,7 +437,19 @@ func TestRunOnceTreatsRetryableGrantBatchErrorAsRecoverable(t *testing.T) {
 
 func newTestNode(t *testing.T, cp *fakeCP, dp *fakeDP, writer sink.Sink) *Node {
 	t.Helper()
-	spooler, err := spool.New(t.TempDir(), 1024, 2048)
+	return newTestNodeWithSpool(t, cp, dp, writer, 1024, 2048)
+}
+
+func newTestNodeWithSpool(
+	t *testing.T,
+	cp *fakeCP,
+	dp *fakeDP,
+	writer sink.Sink,
+	maxObjectSizeBytes int64,
+	maxSpoolBytes int64,
+) *Node {
+	t.Helper()
+	spooler, err := spool.New(t.TempDir(), maxObjectSizeBytes, maxSpoolBytes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -363,8 +467,8 @@ func newTestNode(t *testing.T, cp *fakeCP, dp *fakeDP, writer sink.Sink) *Node {
 		Sink:                config.SinkFile,
 		SpoolDir:            spooler.RootDir(),
 		FileDir:             t.TempDir(),
-		MaxObjectSizeBytes:  1024,
-		SpoolMaxBytes:       2048,
+		MaxObjectSizeBytes:  maxObjectSizeBytes,
+		SpoolMaxBytes:       maxSpoolBytes,
 		BatchSize:           10,
 		PollInterval:        time.Second,
 		RetryAttempts:       1,

@@ -51,7 +51,9 @@ Copy the Linux binary to `/usr/local/bin/stream-miner-export-consumer`, then run
 
 ```bash
 sudo BIN_PATH=/usr/local/bin/stream-miner-export-consumer ./scripts/install-linux.sh
-sudo editor /etc/stream-miner/export-consumer.env
+sudoedit /etc/stream-miner/export-consumer.env
+sudo -u stream-miner-export sh -c 'set -a; . /etc/stream-miner/export-consumer.env; set +a; exec /usr/local/bin/stream-miner-export-consumer enroll'
+sudo -u stream-miner-export sh -c 'set -a; . /etc/stream-miner/export-consumer.env; set +a; exec /usr/local/bin/stream-miner-export-consumer readiness-check'
 sudo systemctl enable --now stream-miner-export-consumer
 ```
 
@@ -64,6 +66,9 @@ The installer creates:
 - `stream-miner-export-consumer.service`.
 
 The service starts only after `readiness-check` succeeds.
+After successful enrollment, remove `EXPORT_CONSUMER_ENROLLMENT_TOKEN` from
+`/etc/stream-miner/export-consumer.env`; the runtime token is saved in the
+private node state file.
 
 ## Commands
 
@@ -74,7 +79,7 @@ stream-miner-export-consumer once
 stream-miner-export-consumer readiness-check
 stream-miner-export-consumer doctor
 stream-miner-export-consumer version
-stream-miner-export-consumer install-systemd --config /etc/stream-miner/export-consumer.yaml
+stream-miner-export-consumer install-systemd --env /etc/stream-miner/export-consumer.env
 ```
 
 Legacy flags are also accepted for compatibility:
@@ -101,7 +106,7 @@ EXPORT_CONSUMER_FILE_DIR=/var/lib/stream-miner/export-consumer/output
 Run enrollment once before starting the service:
 
 ```bash
-stream-miner-export-consumer --config /etc/stream-miner/export-consumer.yaml enroll
+sudo -u stream-miner-export sh -c 'set -a; . /etc/stream-miner/export-consumer.env; set +a; exec /usr/local/bin/stream-miner-export-consumer enroll'
 ```
 
 After enrollment, keep `EXPORT_CONSUMER_CONTROL_PLANE_URL`,
@@ -121,6 +126,10 @@ HTTP sink receivers must be idempotent by
 
 ## Local Safety Model
 
+- Linux/systemd installs run as the dedicated `stream-miner-export` user.
+  The env file is group-readable only for that service account, and local
+  state, spool, output files, and pending-ack SQLite files are private by
+  default.
 - Payloads are streamed to a local spool and validated before sink handoff.
 - `pending-ack.sqlite3` is written after sink acceptance and before CP ack.
 - On restart, pending acks are flushed before new claims.
