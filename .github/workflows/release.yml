@@ -1,0 +1,83 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Derive release version
+        id: version
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          if [ -z "$version" ] || [ "$version" = "$GITHUB_REF_NAME" ]; then
+            echo "Release tags must use the v<semver> format." >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Verify
+        run: make verify
+
+      - name: Build Linux release binaries
+        run: VERSION="${{ steps.version.outputs.version }}" make build-linux
+
+      - name: Generate checksums
+        shell: bash
+        run: |
+          cd dist
+          sha256sum stream-miner-siphon-linux-amd64 stream-miner-siphon-linux-arm64 > SHA256SUMS
+
+      - name: Write release notes
+        shell: bash
+        run: |
+          cat > release-notes.md <<'NOTES'
+          Stream Miner Siphon Linux release.
+
+          Assets:
+
+          - `stream-miner-siphon-linux-amd64`
+          - `stream-miner-siphon-linux-arm64`
+          - `SHA256SUMS`
+
+          Verify a downloaded binary with:
+
+          ```bash
+          sha256sum -c SHA256SUMS
+          ```
+
+          The Control Plane install bundle should pass the selected asset URL and SHA-256 value to `scripts/install-linux.sh`.
+          NOTES
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            dist/stream-miner-siphon-linux-amd64 \
+            dist/stream-miner-siphon-linux-arm64 \
+            dist/SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --title "Stream Miner Siphon $GITHUB_REF_NAME" \
+            --notes-file release-notes.md

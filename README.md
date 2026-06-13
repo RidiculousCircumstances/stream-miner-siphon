@@ -47,6 +47,25 @@ Container build:
 make docker-build VERSION=0.1.0
 ```
 
+## Release
+
+Releases are created from version tags. Push a `v*` tag after `main` is
+verified:
+
+```bash
+git tag -a v0.1.0 -m "v0.1.0"
+git push origin v0.1.0
+```
+
+The GitHub Release workflow builds Linux amd64/arm64 binaries and publishes:
+
+- `stream-miner-siphon-linux-amd64`;
+- `stream-miner-siphon-linux-arm64`;
+- `SHA256SUMS`.
+
+Client install bundles should reference one binary asset URL and the matching
+SHA-256 value from `SHA256SUMS`.
+
 ## Install On Linux
 
 Control Plane can generate a prefilled install bundle with the one-time
