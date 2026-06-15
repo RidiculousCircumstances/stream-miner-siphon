@@ -25,10 +25,11 @@ V1 is a Control Plane managed node:
 - Heartbeat sends typed, redacted node health for readiness, local spool,
   pending acknowledgements, sink, Control Plane, and Data Plane diagnostics.
 - Local paths and sink endpoints remain local node configuration.
-- Official support target is Linux amd64/arm64.
+- Official deployment target is Linux amd64/arm64.
 
-macOS and Windows binaries can be built for local experiments, but Linux is the
-deployment target for the first release line.
+macOS amd64/arm64 binaries are published for developer local runs and
+diagnostics. Linux remains the only host-level service install target in the
+first release line. Windows binaries can be built for local experiments.
 
 ## Build
 
@@ -36,10 +37,12 @@ deployment target for the first release line.
 make verify
 make build
 make build-linux
+make build-darwin
+make build-release
 ```
 
-The default binary is written to `bin/stream-miner-siphon`. Linux
-release binaries are written to `dist/`.
+The default binary is written to `bin/stream-miner-siphon`. Release binaries
+are written to `dist/`.
 
 Container build:
 
@@ -57,14 +60,19 @@ git tag -a v0.1.0 -m "v0.1.0"
 git push origin v0.1.0
 ```
 
-The GitHub Release workflow builds Linux amd64/arm64 binaries and publishes:
+The GitHub Release workflow builds Linux and macOS amd64/arm64 binaries and
+publishes:
 
 - `stream-miner-siphon-linux-amd64`;
 - `stream-miner-siphon-linux-arm64`;
+- `stream-miner-siphon-darwin-amd64`;
+- `stream-miner-siphon-darwin-arm64`;
 - `SHA256SUMS`.
 
 Client install bundles should reference one binary asset URL and the matching
-SHA-256 value from `SHA256SUMS`.
+SHA-256 value from `SHA256SUMS`. Generated Control Plane install scripts are
+Linux/systemd scripts; macOS users should download the matching Darwin binary
+and run it manually.
 
 ## Install On Linux
 
@@ -109,6 +117,29 @@ The service starts only after `readiness-check` succeeds.
 After successful enrollment, remove `SIPHON_ENROLLMENT_TOKEN` from
 `/etc/stream-miner/siphon.env`; the runtime token is saved in the
 private node state file.
+
+## Run On macOS For Development
+
+Download `stream-miner-siphon-darwin-amd64` or
+`stream-miner-siphon-darwin-arm64` from the GitHub Release, verify it with
+`SHA256SUMS`, mark it executable, and provide local configuration through env
+vars or `--config node.yaml`.
+
+```bash
+chmod +x ./stream-miner-siphon-darwin-arm64
+export SIPHON_CONTROL_PLANE_URL=https://control-plane.example.com
+export SIPHON_ENROLLMENT_TOKEN=<one-time-node-enrollment-token>
+export SIPHON_STATE_PATH="$PWD/.siphon/node-state.json"
+export SIPHON_SINK=file
+export SIPHON_SPOOL_DIR="$PWD/.siphon/spool"
+export SIPHON_FILE_DIR="$PWD/.siphon/output"
+./stream-miner-siphon-darwin-arm64 enroll
+unset SIPHON_ENROLLMENT_TOKEN
+./stream-miner-siphon-darwin-arm64 readiness-check
+./stream-miner-siphon-darwin-arm64 once
+```
+
+Use the Linux installer when the node should run as a managed service.
 
 ## Commands
 
