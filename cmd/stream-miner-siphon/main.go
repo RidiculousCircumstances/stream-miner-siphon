@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -206,7 +208,11 @@ func runEnroll(configPath string) error {
 	if err != nil {
 		return err
 	}
-	result, err := cp.EnrollNode(context.Background(), cfg.EnrollmentToken, nodeMetadata())
+	runtimeToken, err := generateRuntimeToken()
+	if err != nil {
+		return err
+	}
+	result, err := cp.EnrollNode(context.Background(), cfg.EnrollmentToken, runtimeToken, nodeMetadata())
 	if err != nil {
 		return err
 	}
@@ -219,10 +225,10 @@ func runEnroll(configPath string) error {
 		RefreshAfterSec:  result.Config.RefreshAfterSec,
 		Config:           result.Config,
 	}
-	if _, err := config.ApplyRemoteConfig(cfg, result.Token, runtime); err != nil {
+	if _, err := config.ApplyRemoteConfig(cfg, runtimeToken, runtime); err != nil {
 		return err
 	}
-	nodeState := stateFromRuntime(runtime, result.Token)
+	nodeState := stateFromRuntime(runtime, runtimeToken)
 	if err := state.Save(cfg.StatePath, nodeState); err != nil {
 		return err
 	}
@@ -238,6 +244,15 @@ func runEnroll(configPath string) error {
 		"runtime_token":   "saved",
 		"refresh_after_s": int(runtime.RefreshAfterSec),
 	})
+}
+
+func generateRuntimeToken() (string, error) {
+	const runtimeTokenBytes = 32
+	value := make([]byte, runtimeTokenBytes)
+	if _, err := rand.Read(value); err != nil {
+		return "", fmt.Errorf("generate node runtime token: %w", err)
+	}
+	return base64.RawURLEncoding.EncodeToString(value), nil
 }
 
 type activeRunner struct {

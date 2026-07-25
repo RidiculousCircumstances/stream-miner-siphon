@@ -17,8 +17,9 @@ V1 is a Control Plane managed node:
 
 - Control Plane issues a one-time enrollment token for one consumer
   destination and one feed.
-- `stream-miner-siphon enroll` exchanges that token for a node runtime
-  token and saves it in a local state file.
+- `stream-miner-siphon enroll` generates a node runtime token locally, sends
+  it once during enrollment, and saves it in a local state file. Control Plane
+  retains only its hash and never returns the runtime token.
 - `run`, `once`, `readiness-check`, and `doctor` load the local state, fetch
   node runtime config from Control Plane, and periodically refresh it by
   `config_version`.

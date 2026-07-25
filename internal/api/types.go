@@ -38,12 +38,12 @@ type ConsumerNode struct {
 
 type NodeEnrollRequest struct {
 	EnrollmentToken string            `json:"enrollment_token"`
+	RuntimeToken    string            `json:"runtime_token"`
 	Metadata        map[string]string `json:"metadata"`
 }
 
 type NodeEnrollResponse struct {
 	Node   ConsumerNode `json:"node"`
-	Token  string       `json:"token"`
 	Config NodeConfig   `json:"config"`
 }
 

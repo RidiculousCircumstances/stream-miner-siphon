@@ -50,11 +50,13 @@ func NewBootstrapControlPlane(baseURL string, timeout time.Duration) (*ControlPl
 func (c *ControlPlane) EnrollNode(
 	ctx context.Context,
 	enrollmentToken string,
+	runtimeToken string,
 	metadata map[string]string,
 ) (api.NodeEnrollResponse, error) {
 	var output api.NodeEnrollResponse
 	input := api.NodeEnrollRequest{
 		EnrollmentToken: strings.TrimSpace(enrollmentToken),
+		RuntimeToken:    strings.TrimSpace(runtimeToken),
 		Metadata:        metadata,
 	}
 	err := c.request(ctx, http.MethodPost, "/exports/consumer/nodes/enroll", nil, input, &output)
