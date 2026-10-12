@@ -13,7 +13,7 @@ import (
 
 const Filename = "pending-ack.sqlite3"
 
-var ErrSinkAttemptPending = errors.New("sink write attempt is already pending local resolution")
+var ErrSinkAttemptConflict = errors.New("sink delivery replay differs from its recorded identity or content")
 
 type Record struct {
 	DeliveryID       int
@@ -161,7 +161,17 @@ INSERT INTO sink_attempt (
   attempt_count
 )
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT(delivery_id) DO NOTHING`,
+ON CONFLICT(delivery_id) DO UPDATE SET
+  claim_token = excluded.claim_token,
+  last_attempt_at = excluded.created_at,
+  attempt_count = sink_attempt.attempt_count + 1
+WHERE sink_attempt.idempotency_key = excluded.idempotency_key
+  AND sink_attempt.feed_alias = excluded.feed_alias
+  AND sink_attempt.destination_alias = excluded.destination_alias
+  AND sink_attempt.dataset_id IS excluded.dataset_id
+  AND sink_attempt.dataset_name = excluded.dataset_name
+  AND sink_attempt.sha256 = excluded.sha256
+  AND sink_attempt.size_bytes = excluded.size_bytes`,
 		record.DeliveryID,
 		record.IdempotencyKey,
 		record.FeedAlias,
@@ -183,7 +193,7 @@ ON CONFLICT(delivery_id) DO NOTHING`,
 		return err
 	}
 	if changed == 0 {
-		return ErrSinkAttemptPending
+		return ErrSinkAttemptConflict
 	}
 	return j.protectFiles()
 }

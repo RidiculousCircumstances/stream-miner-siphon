@@ -211,7 +211,7 @@ func TestRunOnceKeepsJournalRowWhenAckBatchFailsAfterSink(t *testing.T) {
 	}
 }
 
-func TestRunOnceFencesDuplicateSinkWriteWhenJournalCompletionFailsAfterSink(t *testing.T) {
+func TestRunOnceReplaysSinkWriteWhenJournalCompletionFailsAfterSink(t *testing.T) {
 	payload := []byte("payload")
 	envelope := testEnvelope(1)
 	cp := &fakeCP{
@@ -254,19 +254,55 @@ func TestRunOnceFencesDuplicateSinkWriteWhenJournalCompletionFailsAfterSink(t *t
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = recovered.Close() })
+	writer.onWrite = nil
+	cp.claimBatch.Claims[0].ClaimToken = "new-claim"
+	cp.ackBatch = api.AckBatchResponse{Deliveries: []api.Delivery{envelope.Delivery}}
 
 	result, err = recovered.RunOnce(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Progressed != 0 {
-		t.Fatalf("unresolved sink attempt must remain recoverable, got %+v", result)
+	if result.Progressed != 1 {
+		t.Fatalf("sink attempt must recover automatically, got %+v", result)
 	}
-	if writer.writeCount != 1 {
-		t.Fatalf("unresolved sink attempt must fence duplicate sink writes, got %d writes", writer.writeCount)
+	if writer.writeCount != 2 {
+		t.Fatalf("expected one identical replay to the idempotent sink, got %d writes", writer.writeCount)
 	}
-	if len(cp.rejects) != 0 || len(cp.ackRequests) != 0 {
-		t.Fatalf("expected no ack/reject while sink attempt is unresolved, acks=%+v rejects=%+v", cp.ackRequests, cp.rejects)
+	if len(cp.rejects) != 0 || len(cp.ackRequests) != 1 || cp.ackRequests[0].ClaimToken != "new-claim" {
+		t.Fatalf("expected ack under new claim and no reject, acks=%+v rejects=%+v", cp.ackRequests, cp.rejects)
+	}
+	attempts, err = reopened.SinkAttemptCount()
+	if err != nil || attempts != 0 {
+		t.Fatalf("expected sink recovery record cleared, count=%d err=%v", attempts, err)
+	}
+	count, err := reopened.Count()
+	if err != nil || count != 0 {
+		t.Fatalf("expected acknowledged journal cleared, count=%d err=%v", count, err)
+	}
+}
+
+func TestRunOnceRetainsSinkFingerprintAfterRetryableFailure(t *testing.T) {
+	payload := []byte("payload")
+	envelope := testEnvelope(1)
+	cp := &fakeCP{claimBatch: api.ClaimBatchResponse{Claims: []api.ClaimedDelivery{{Envelope: &envelope, ClaimToken: "claim"}}}}
+	dp := &fakeDP{grantBatch: api.DownloadGrantBatchResponse{Grants: []api.DownloadGrantBatchItem{{DeliveryID: 1, Grant: testGrant(payload)}}}, payload: payload}
+	consumer := newTestNode(t, cp, dp, failingSink{err: sink.Error{Message: "temporary", Retryable: true}})
+	if _, err := consumer.RunOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	count, err := consumer.journal.SinkAttemptCount()
+	if err != nil || count != 1 {
+		t.Fatalf("expected recovery fingerprint retained, count=%d err=%v", count, err)
+	}
+	dp.payload = []byte("changed")
+	dp.grantBatch.Grants[0].Grant = testGrant(dp.payload)
+	writer := &recordingSink{}
+	consumer.sink = writer
+	if _, err := consumer.RunOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if writer.writeCount != 0 || len(cp.ackRequests) != 0 || len(cp.rejects) != 0 {
+		t.Fatalf("conflicting replay performed side effects: writes=%d ack=%d reject=%d", writer.writeCount, len(cp.ackRequests), len(cp.rejects))
 	}
 }
 

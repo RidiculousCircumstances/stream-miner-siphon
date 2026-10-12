@@ -295,11 +295,11 @@ func (n *Node) processClaim(ctx context.Context, claim api.ClaimedDelivery, gran
 		return n.sink.Write(ctx, *envelope, grant, downloaded)
 	})
 	if err != nil {
-		if deleteErr := n.journal.DeleteSinkAttempt(deliveryID); deleteErr != nil {
-			return n.recoverableClaimFailure(deliveryID, "ack", deleteErr)
-		}
 		var sinkErr sink.Error
 		if errors.As(err, &sinkErr) && !sinkErr.Retryable {
+			if deleteErr := n.journal.DeleteSinkAttempt(deliveryID); deleteErr != nil {
+				return n.recoverableClaimFailure(deliveryID, "ack", deleteErr)
+			}
 			n.logger.Error("export delivery sink rejected payload", "delivery_id", deliveryID, "error", err)
 			n.rejectOwned(ctx, deliveryID, claim.ClaimToken, err)
 			return claimResult{progressed: true}
@@ -554,8 +554,8 @@ func failureReason(err error) string {
 	if isPayloadValidation(err) {
 		return reasonChecksum
 	}
-	if errors.Is(err, pendingack.ErrSinkAttemptPending) {
-		return reasonPendingAckJournal
+	if errors.Is(err, pendingack.ErrSinkAttemptConflict) {
+		return reasonConflict
 	}
 	var capacity spool.CapacityError
 	if errors.As(err, &capacity) {

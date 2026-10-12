@@ -82,7 +82,7 @@ func TestJournalPersistsAcrossReopen(t *testing.T) {
 	}
 }
 
-func TestJournalFencesSinkAttemptUntilCompleted(t *testing.T) {
+func TestJournalReplaysIdenticalSinkAttemptUntilCompleted(t *testing.T) {
 	path := filepath.Join(t.TempDir(), Filename)
 	journal, err := Open(path)
 	if err != nil {
@@ -92,8 +92,8 @@ func TestJournalFencesSinkAttemptUntilCompleted(t *testing.T) {
 	if err := journal.BeginSinkAttempt(record); err != nil {
 		t.Fatal(err)
 	}
-	if err := journal.BeginSinkAttempt(record); !errors.Is(err, ErrSinkAttemptPending) {
-		t.Fatalf("expected pending sink attempt fence, got %v", err)
+	if err := journal.BeginSinkAttempt(record); err != nil {
+		t.Fatalf("expected idempotent sink replay, got %v", err)
 	}
 	if err := journal.Close(); err != nil {
 		t.Fatal(err)
@@ -104,6 +104,10 @@ func TestJournalFencesSinkAttemptUntilCompleted(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer reopened.Close()
+	record.ClaimToken = "fresh-claim"
+	if err := reopened.BeginSinkAttempt(record); err != nil {
+		t.Fatalf("expected replay after restart with a new claim, got %v", err)
+	}
 	attempts, err := reopened.SinkAttemptCount()
 	if err != nil {
 		t.Fatal(err)
@@ -129,6 +133,39 @@ func TestJournalFencesSinkAttemptUntilCompleted(t *testing.T) {
 	}
 	if len(rows) != 1 || rows[0].DeliveryID != 5 || rows[0].ExternalRef == nil || *rows[0].ExternalRef != externalRef {
 		t.Fatalf("expected completed sink attempt to become pending ack, got %+v", rows)
+	}
+}
+
+func TestJournalRejectsChangedSinkReplay(t *testing.T) {
+	changes := map[string]func(*Record){
+		"key":         func(r *Record) { r.IdempotencyKey = "another" },
+		"feed":        func(r *Record) { r.FeedAlias = "another" },
+		"destination": func(r *Record) { r.DestinationAlias = "another" },
+		"dataset":     func(r *Record) { id := 1; r.DatasetID = &id },
+		"name":        func(r *Record) { r.DatasetName = "another.json" },
+		"checksum":    func(r *Record) { r.SHA256 = "different" },
+		"size":        func(r *Record) { r.SizeBytes++ },
+	}
+	for name, change := range changes {
+		t.Run(name, func(t *testing.T) {
+			journal, err := OpenInSpoolDir(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer journal.Close()
+			original := NewRecord(5, "key", "feed", "destination", nil, "data.json", "sha", 7, nil, "claim")
+			if err := journal.BeginSinkAttempt(original); err != nil {
+				t.Fatal(err)
+			}
+			changed := original
+			change(&changed)
+			if err := journal.BeginSinkAttempt(changed); !errors.Is(err, ErrSinkAttemptConflict) {
+				t.Fatalf("expected immutable replay conflict, got %v", err)
+			}
+			if err := journal.BeginSinkAttempt(original); err != nil {
+				t.Fatalf("conflict changed original: %v", err)
+			}
+		})
 	}
 }
 

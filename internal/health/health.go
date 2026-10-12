@@ -115,8 +115,8 @@ func (s Snapshot) WithPendingAckCount(count int) Snapshot {
 
 func (s Snapshot) WithPendingSinkAttemptCount(count int) Snapshot {
 	s.PendingSinkAttemptCount = intPtr(count)
-	if count > 0 {
-		s.Status = StatusBlocked
+	if count > 0 && (s.Status == StatusHealthy || s.Status == StatusDegraded) {
+		s.Status = StatusDegraded
 		s.ReasonCode = ReasonSinkAttemptBlocked
 		s.Summary, s.NextAction = message(ReasonSinkAttemptBlocked)
 	}
@@ -150,7 +150,7 @@ func message(reason Reason) (string, *string) {
 	case ReasonPendingAckBlocked:
 		return "Pending acknowledgements are waiting to be flushed.", optional("Check Control Plane reachability and ack endpoint health.")
 	case ReasonSinkAttemptBlocked:
-		return "A sink write outcome is unresolved in the local journal.", optional("Verify downstream idempotency, then inspect the pending acknowledgement journal.")
+		return "A sink delivery is awaiting automatic idempotent replay.", optional("Restore journal and sink availability; the node retries the same delivery without manual resolution.")
 	case ReasonRateLimited:
 		return "Consumer node traffic is being rate limited.", optional("Wait for retry-after or adjust export consumer limits.")
 	default:

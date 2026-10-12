@@ -196,6 +196,12 @@ SIPHON_HTTP_SINK_URL=https://warehouse.example.com/stream-miner/datasets
 
 HTTP sink receivers must be idempotent by
 `x-stream-miner-idempotency-key`. The key is stable per export delivery.
+The receiver must atomically associate the key with the accepted content:
+an identical retry returns successful acceptance without repeating effects;
+different content under that key returns HTTP 409. Deduplication must survive
+receiver restarts and remain valid throughout the delivery's retry lifetime.
+This is a required integration contract, not functionality provided by a header
+alone. A non-idempotent HTTP endpoint is not a supported sink.
 
 ## Local Safety Model
 
@@ -211,8 +217,17 @@ HTTP sink receivers must be idempotent by
   does not remove `pending-ack.sqlite3`; accepted sink writes still recover
   through the pending-ack journal.
 - If a sink accepted a payload but the local journal could not complete the
-  pending-ack row, the node reports `sink_attempt_blocked` and fences duplicate
-  sink writes for that delivery.
+  pending-ack row, the node automatically repeats that delivery when it is
+  claimed again. Its journal checks the original key, route, dataset identity,
+  checksum and size before allowing an identical retry under the new claim.
+  A changed identity/content conflicts and does not call the sink. A matching
+  existing file is accepted without rewriting it; HTTP receivers deduplicate
+  the POST. After acceptance, the node persists pending ack and acknowledges
+  with the current claim token. No manual journal edits or resolution command
+  are needed. Control Plane attempts/deadlines still bound delivery recovery.
+- Retryable sink failures preserve the recovery fingerprint; only a deterministic
+  refusal or conversion to pending ack clears the attempt. Persistent disk/network
+  failures remain visible and must be repaired before recovery can proceed.
 - Recoverable platform, spool, journal, and retryable sink failures leave
   delivery recovery to Control Plane lifecycle.
 - Deterministic payload validation failures and non-retryable sink refusals are
