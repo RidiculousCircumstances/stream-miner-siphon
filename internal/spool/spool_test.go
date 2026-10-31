@@ -163,7 +163,7 @@ func TestDownloadRejectsWhenSpoolCapacityWouldBeExceeded(t *testing.T) {
 
 func grantFor(payload []byte) api.DownloadGrant {
 	digest := sha256.Sum256(payload)
-	return api.DownloadGrant{
+	return api.DownloadGrant{SourceIdentity: testSource,
 		URL:               "http://example.test/object",
 		Headers:           map[string]string{},
 		SizeBytes:         int64(len(payload)),

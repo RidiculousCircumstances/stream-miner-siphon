@@ -50,13 +50,19 @@ func NewFile(rootDir string) (*File, error) {
 }
 
 func (s *File) Write(ctx context.Context, envelope api.DeliveryEnvelope, grant api.DownloadGrant, payload spool.Payload) (string, error) {
+	if err := envelope.SourceIdentity.Validate(); err != nil {
+		return "", err
+	}
+	if err := grant.SourceIdentity.Require(envelope.InstallationID); err != nil {
+		return "", err
+	}
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	if !safeFilename(grant.SuggestedFilename) {
 		return "", Error{Message: "export sink suggested filename is not safe", Retryable: false}
 	}
-	target := filepath.Join(s.rootDir, envelope.FeedAlias, fmt.Sprintf("%d-%s", envelope.Delivery.ID, grant.SuggestedFilename))
+	target := filepath.Join(s.rootDir, string(envelope.InstallationID), envelope.FeedAlias, fmt.Sprintf("%d-%s", envelope.Delivery.ID, grant.SuggestedFilename))
 	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
 		return "", err
 	}
@@ -106,6 +112,12 @@ func NewHTTP(url string, timeout time.Duration) (*HTTP, error) {
 }
 
 func (s *HTTP) Write(ctx context.Context, envelope api.DeliveryEnvelope, grant api.DownloadGrant, payload spool.Payload) (string, error) {
+	if err := envelope.SourceIdentity.Validate(); err != nil {
+		return "", err
+	}
+	if err := grant.SourceIdentity.Require(envelope.InstallationID); err != nil {
+		return "", err
+	}
 	handle, err := os.Open(payload.Path)
 	if err != nil {
 		return "", err
@@ -115,6 +127,7 @@ func (s *HTTP) Write(ctx context.Context, envelope api.DeliveryEnvelope, grant a
 	if err != nil {
 		return "", err
 	}
+	request.Header.Set(api.InstallationHeader, string(envelope.InstallationID))
 	request.Header.Set("x-stream-miner-delivery-id", strconv.Itoa(envelope.Delivery.ID))
 	request.Header.Set("x-stream-miner-dataset-name", envelope.DatasetName)
 	request.Header.Set("x-stream-miner-destination", envelope.DestinationAlias)

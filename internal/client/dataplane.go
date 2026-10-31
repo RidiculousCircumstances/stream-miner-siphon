@@ -35,24 +35,29 @@ func NewDataPlane(baseURL string, consumerToken string, timeout time.Duration) (
 	}, nil
 }
 
-func (c *DataPlane) Readiness(ctx context.Context) error {
+func (c *DataPlane) Readiness(ctx context.Context) (api.SourceIdentity, error) {
+	var output api.SourceIdentity
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/ready", nil)
 	if err != nil {
-		return err
+		return output, err
 	}
 	response, err := c.client.Do(request)
 	if err != nil {
-		return err
+		return output, err
 	}
 	if err := errorFromResponse(response); err != nil {
-		return err
+		return output, err
 	}
-	_ = response.Body.Close()
-	return nil
+	defer response.Body.Close()
+	if err := json.NewDecoder(response.Body).Decode(&output); err != nil {
+		return output, err
+	}
+	return output, output.Validate()
 }
 
 func (c *DataPlane) DownloadGrantsBatch(
 	ctx context.Context,
+	installationID api.InstallationID,
 	destinationAlias string,
 	items []api.DownloadGrantBatchItemRequest,
 ) (api.DownloadGrantBatchResponse, error) {
@@ -69,6 +74,10 @@ func (c *DataPlane) DownloadGrantsBatch(
 	if err != nil {
 		return output, err
 	}
+	if err := installationID.Validate(); err != nil {
+		return output, err
+	}
+	request.Header.Set(api.InstallationHeader, string(installationID))
 	request.Header.Set("Authorization", "Bearer "+c.consumerToken)
 	request.Header.Set("Content-Type", "application/json")
 	response, err := c.client.Do(request)
@@ -79,10 +88,21 @@ func (c *DataPlane) DownloadGrantsBatch(
 		return output, err
 	}
 	defer response.Body.Close()
-	return output, json.NewDecoder(response.Body).Decode(&output)
+	if err := json.NewDecoder(response.Body).Decode(&output); err != nil {
+		return output, err
+	}
+	for _, item := range output.Grants {
+		if err := item.Grant.SourceIdentity.Require(installationID); err != nil {
+			return output, err
+		}
+	}
+	return output, nil
 }
 
 func (c *DataPlane) OpenGrant(ctx context.Context, grant api.DownloadGrant) (io.ReadCloser, error) {
+	if err := grant.SourceIdentity.Validate(); err != nil {
+		return nil, err
+	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, grant.URL, nil)
 	if err != nil {
 		return nil, err

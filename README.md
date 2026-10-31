@@ -195,7 +195,7 @@ SIPHON_HTTP_SINK_URL=https://warehouse.example.com/stream-miner/datasets
 ```
 
 HTTP sink receivers must be idempotent by
-`x-stream-miner-idempotency-key`. The key is stable per export delivery.
+`x-stream-miner-idempotency-key`. The key includes the installation UUID, feed, destination and delivery number. It stays stable while replaying that delivery.
 The receiver must atomically associate the key with the accepted content:
 an identical retry returns successful acceptance without repeating effects;
 different content under that key returns HTTP 409. Deduplication must survive
@@ -212,7 +212,7 @@ alone. A non-idempotent HTTP endpoint is not a supported sink.
 - Payloads are streamed to a local spool and validated before sink handoff.
 - `pending-ack.sqlite3` stores a sink-attempt fence before sink handoff and
   converts it to a pending-ack row after sink acceptance.
-- On restart, pending acks are flushed before new claims.
+- Each iteration authenticates the source before flushing pending ACKs or claiming work.
 - Startup removes abandoned spool payload files left by process crash. This
   does not remove `pending-ack.sqlite3`; accepted sink writes still recover
   through the pending-ack journal.
@@ -232,3 +232,27 @@ alone. A non-idempotent HTTP endpoint is not a supported sink.
   delivery recovery to Control Plane lifecycle.
 - Deterministic payload validation failures and non-retryable sink refusals are
   rejected with the active claim token.
+
+## Source identity and configured-platform recovery
+
+Siphon requires Export consumer protocol2. It discovers `installation_id` through
+its existing consumer credential and passes `X-Stream-Miner-Installation-ID` on
+subsequent delivery, grant and node requests. Control Plane and Data Plane must
+belong to the same installation. Missing identities and unsupported versions
+block processing with a protocol error.
+
+Delivery numbering belongs to one installation. After platform configuration is
+restored, its new UUID separates delivery1 from any earlier delivery1. Siphon's
+SQLite keys and HTTP sink idempotency keys include this UUID. File sinks write
+to `<output>/<installation_id>/<feed>/<delivery_id>-<filename>`; existing files
+in both old and current layouts remain in place.
+
+The journal migrates existing pending rows atomically without assigning them a
+source. If discovery fails, those rows remain available. After successful
+authenticated discovery, Siphon removes pending ACK and sink-attempt metadata
+from previous installations, including unqualified legacy rows. One diagnostic
+reports the retired count. It does not send those ACKs to the new source or
+delete downloaded files. No manual journal reset is required.
+
+Node runtime state also records the source UUID. A new installation refreshes
+the runtime even when the restored Node configuration version is unchanged.

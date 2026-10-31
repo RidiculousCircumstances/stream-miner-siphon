@@ -13,7 +13,7 @@ import (
 	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/sink"
 )
 
-func TestHTTPAcceptedWriteWithLostResponseRecoversWithSameKey(t *testing.T) {
+func TestHTTPLostResponseReusesKeyAndRestoredSourceGetsDistinctKey(t *testing.T) {
 	var mu sync.Mutex
 	stored := map[string]string{}
 	requests, effects := 0, 0
@@ -69,8 +69,25 @@ func TestHTTPAcceptedWriteWithLostResponseRecoversWithSameKey(t *testing.T) {
 		t.Fatalf("retry result=%+v err=%v ack=%v", result, err, cp.ackRequests)
 	}
 	mu.Lock()
-	defer mu.Unlock()
 	if requests != 2 || effects != 1 || len(stored) != 1 {
+		mu.Unlock()
 		t.Fatalf("requests=%d effects=%d records=%d", requests, effects, len(stored))
+	}
+	mu.Unlock()
+	restored := api.SourceIdentity{InstallationID: "22222222-2222-4222-8222-222222222222", ProtocolVersion: api.ConsumerProtocolVersion}
+	cp.source = restored
+	envelope.SourceIdentity = restored
+	dp.payload = []byte("restored-payload")
+	grant := testGrant(dp.payload)
+	grant.SourceIdentity = restored
+	dp.grantBatch.Grants[0].Grant = grant
+	result, err = consumer.RunOnce(context.Background())
+	if err != nil || result.Progressed != 1 {
+		t.Fatalf("restored source: %+v %v", result, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if requests != 3 || effects != 2 || len(stored) != 2 {
+		t.Fatalf("restored source reused prior sink key: requests=%d effects=%d records=%d", requests, effects, len(stored))
 	}
 }

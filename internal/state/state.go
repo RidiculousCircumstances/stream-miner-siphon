@@ -8,17 +8,20 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/api"
 )
 
 type NodeState struct {
-	NodeID        int       `json:"node_id"`
-	NodeAlias     string    `json:"node_alias"`
-	ConsumerAlias string    `json:"consumer_alias"`
-	Destination   string    `json:"destination_alias"`
-	FeedAlias     string    `json:"feed_alias"`
-	RuntimeToken  string    `json:"runtime_token"`
-	ConfigVersion int       `json:"config_version"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	InstallationID api.InstallationID `json:"installation_id"`
+	NodeID         int                `json:"node_id"`
+	NodeAlias      string             `json:"node_alias"`
+	ConsumerAlias  string             `json:"consumer_alias"`
+	Destination    string             `json:"destination_alias"`
+	FeedAlias      string             `json:"feed_alias"`
+	RuntimeToken   string             `json:"runtime_token"`
+	ConfigVersion  int                `json:"config_version"`
+	UpdatedAt      time.Time          `json:"updated_at"`
 }
 
 func Load(path string) (NodeState, error) {

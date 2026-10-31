@@ -143,7 +143,7 @@ func runReadiness(configPath string, machineReadable bool) error {
 	if err != nil {
 		return err
 	}
-	snapshot, checkErr := readiness.Check(context.Background(), cfg, readinessControlPlane{cp}, dp, health.SourceReadiness)
+	snapshot, checkErr := readiness.Check(context.Background(), cfg, cp, dp, health.SourceReadiness)
 	if machineReadable {
 		status := "ready"
 		if checkErr != nil {
@@ -184,7 +184,7 @@ func runDoctor(configPath string, args []string) error {
 	if err != nil {
 		return err
 	}
-	snapshot, checkErr := readiness.Check(context.Background(), cfg, readinessControlPlane{cp}, dp, health.SourceDoctor)
+	snapshot, checkErr := readiness.Check(context.Background(), cfg, cp, dp, health.SourceDoctor)
 	if *jsonOutput {
 		_ = json.NewEncoder(os.Stdout).Encode(snapshot)
 	} else {
@@ -222,6 +222,7 @@ func runEnroll(configPath string) error {
 		DestinationAlias: result.Node.DestinationAlias,
 		FeedAlias:        result.Node.FeedAlias,
 		ConfigVersion:    result.Node.ConfigVersion,
+		SourceIdentity:   result.SourceIdentity,
 		RefreshAfterSec:  result.Config.RefreshAfterSec,
 		Config:           result.Config,
 	}
@@ -284,6 +285,7 @@ func buildRunner(cfg config.Config, logger *slog.Logger) (*activeRunner, error) 
 func runManagedForever(ctx context.Context, local config.Config, logger *slog.Logger) error {
 	var runner *activeRunner
 	var currentVersion int
+	var currentInstallation api.InstallationID
 	nextRefresh := time.Time{}
 	defer func() {
 		_ = runner.Close()
@@ -299,16 +301,17 @@ func runManagedForever(ctx context.Context, local config.Config, logger *slog.Lo
 			if err != nil {
 				return err
 			}
-			if runner == nil || nodeState.ConfigVersion != currentVersion {
+			if runner == nil || nodeState.ConfigVersion != currentVersion || nodeState.InstallationID != currentInstallation {
 				_ = runner.Close()
 				runner, err = buildRunner(cfg, logger)
 				if err != nil {
 					return err
 				}
 				currentVersion = nodeState.ConfigVersion
+				currentInstallation = nodeState.InstallationID
 			}
 			nextRefresh = time.Now().UTC().Add(cfg.RefreshAfter)
-			if err := heartbeat(ctx, cfg); err != nil {
+			if err := heartbeat(ctx, cfg, nodeState.InstallationID); err != nil {
 				logger.Warn("export consumer node heartbeat failed", "error", err)
 			}
 		}
@@ -367,7 +370,7 @@ func resolveRuntimeConfig(ctx context.Context, local config.Config) (config.Conf
 	return cfg, nextState, nil
 }
 
-func heartbeat(ctx context.Context, cfg config.Config) error {
+func heartbeat(ctx context.Context, cfg config.Config, installationID api.InstallationID) error {
 	cp, err := client.NewControlPlane(cfg.ControlPlaneURL, cfg.ConsumerToken, cfg.ControlPlaneTimeout)
 	if err != nil {
 		return err
@@ -376,8 +379,8 @@ func heartbeat(ctx context.Context, cfg config.Config) error {
 	if err != nil {
 		return err
 	}
-	snapshot, _ := readiness.Check(ctx, cfg, readinessControlPlane{cp}, dp, health.SourceHeartbeat)
-	_, err = cp.Heartbeat(ctx, nodeMetadata(), snapshot)
+	snapshot, _ := readiness.Check(ctx, cfg, cp, dp, health.SourceHeartbeat)
+	_, err = cp.Heartbeat(ctx, installationID, nodeMetadata(), snapshot)
 	return err
 }
 
@@ -393,18 +396,20 @@ func loopDelay(cfg config.Config, result node.RunOnceResult) time.Duration {
 
 func stateFromRuntime(runtime api.NodeRuntimeConfigResponse, token string) state.NodeState {
 	return state.NodeState{
-		NodeID:        runtime.Node.ID,
-		NodeAlias:     runtime.Node.Alias,
-		ConsumerAlias: runtime.ConsumerAlias,
-		Destination:   runtime.DestinationAlias,
-		FeedAlias:     runtime.FeedAlias,
-		RuntimeToken:  token,
-		ConfigVersion: runtime.ConfigVersion,
+		NodeID:         runtime.Node.ID,
+		NodeAlias:      runtime.Node.Alias,
+		ConsumerAlias:  runtime.ConsumerAlias,
+		Destination:    runtime.DestinationAlias,
+		FeedAlias:      runtime.FeedAlias,
+		RuntimeToken:   token,
+		ConfigVersion:  runtime.ConfigVersion,
+		InstallationID: runtime.InstallationID,
 	}
 }
 
 func nodeStateChanged(left state.NodeState, right state.NodeState) bool {
-	return left.NodeID != right.NodeID ||
+	return left.InstallationID != right.InstallationID ||
+		left.NodeID != right.NodeID ||
 		left.NodeAlias != right.NodeAlias ||
 		left.ConsumerAlias != right.ConsumerAlias ||
 		left.Destination != right.Destination ||
@@ -485,14 +490,6 @@ func buildSink(cfg config.Config) (sink.Sink, error) {
 	default:
 		return nil, fmt.Errorf("unsupported sink %q", cfg.Sink)
 	}
-}
-
-type readinessControlPlane struct {
-	cp *client.ControlPlane
-}
-
-func (c readinessControlPlane) Readiness(ctx context.Context, feedAlias string, destinationAlias string) (any, error) {
-	return c.cp.Readiness(ctx, feedAlias, destinationAlias)
 }
 
 func printHelp() {

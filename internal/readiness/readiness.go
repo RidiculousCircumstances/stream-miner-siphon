@@ -7,17 +7,18 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/api"
 	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/config"
 	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/health"
 	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/pendingack"
 )
 
 type ControlPlane interface {
-	Readiness(ctx context.Context, feedAlias string, destinationAlias string) (any, error)
+	Readiness(ctx context.Context, feedAlias string, destinationAlias string) (api.ConsumerReadiness, error)
 }
 
 type DataPlane interface {
-	Readiness(ctx context.Context) error
+	Readiness(ctx context.Context) (api.SourceIdentity, error)
 }
 
 func Check(ctx context.Context, cfg config.Config, cp ControlPlane, dp DataPlane, source health.Source) (health.Snapshot, error) {
@@ -33,12 +34,18 @@ func Check(ctx context.Context, cfg config.Config, cp ControlPlane, dp DataPlane
 	} else {
 		checks["config"] = health.CheckFailed
 	}
-	if _, err := cp.Readiness(ctx, cfg.FeedAlias, cfg.DestinationAlias); err != nil {
+	cpReady, cpErr := cp.Readiness(ctx, cfg.FeedAlias, cfg.DestinationAlias)
+	if cpErr != nil {
 		checks["control_plane"] = health.CheckFailed
 	} else {
 		checks["control_plane"] = health.CheckOK
 	}
-	if err := dp.Readiness(ctx); err != nil {
+	dpReady, dpErr := dp.Readiness(ctx)
+	if dpErr != nil {
+		checks["data_plane"] = health.CheckFailed
+	} else if cpErr != nil {
+		checks["data_plane"] = health.CheckUnknown
+	} else if dpReady.Require(cpReady.InstallationID) != nil {
 		checks["data_plane"] = health.CheckFailed
 	} else {
 		checks["data_plane"] = health.CheckOK

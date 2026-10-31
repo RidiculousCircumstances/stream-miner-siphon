@@ -14,31 +14,31 @@ func TestJournalPersistsPendingAckLifecycle(t *testing.T) {
 	}
 	defer journal.Close()
 	externalRef := "file:///dataset.json"
-	record := NewRecord(1, "key", "orders", "warehouse-main", nil, "orders.json", "sha", 7, &externalRef, "claim")
+	record := NewRecord(testInstallation, 1, "key", "orders", "warehouse-main", nil, "orders.json", "sha", 7, &externalRef, "claim")
 	if err := journal.Upsert(record); err != nil {
 		t.Fatal(err)
 	}
-	if err := journal.MarkAttempt(1, "2026-06-02T00:00:00Z"); err != nil {
+	if err := journal.MarkAttempt(testInstallation, 1, "2026-06-02T00:00:00Z"); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := journal.List("orders", "warehouse-main", 10)
+	rows, err := journal.List(testInstallation, "orders", "warehouse-main", 10)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(rows) != 1 || rows[0].AttemptCount != 1 || rows[0].ExternalRef == nil {
 		t.Fatalf("unexpected rows: %+v", rows)
 	}
-	if err := journal.UpdateClaimToken(1, "new-claim"); err != nil {
+	if err := journal.UpdateClaimToken(testInstallation, 1, "new-claim"); err != nil {
 		t.Fatal(err)
 	}
-	rows, err = journal.List("orders", "warehouse-main", 10)
+	rows, err = journal.List(testInstallation, "orders", "warehouse-main", 10)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if rows[0].ClaimToken != "new-claim" {
 		t.Fatalf("expected updated claim token, got %q", rows[0].ClaimToken)
 	}
-	if err := journal.Delete(1); err != nil {
+	if err := journal.Delete(testInstallation, 1); err != nil {
 		t.Fatal(err)
 	}
 	count, err := journal.Count()
@@ -57,7 +57,7 @@ func TestJournalPersistsAcrossReopen(t *testing.T) {
 		t.Fatal(err)
 	}
 	externalRef := "file:///dataset.json"
-	record := NewRecord(2, "key-2", "orders", "warehouse-main", nil, "orders.json", "sha", 7, &externalRef, "claim")
+	record := NewRecord(testInstallation, 2, "key-2", "orders", "warehouse-main", nil, "orders.json", "sha", 7, &externalRef, "claim")
 	if err := journal.Upsert(record); err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +70,7 @@ func TestJournalPersistsAcrossReopen(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer reopened.Close()
-	rows, err := reopened.List("orders", "warehouse-main", 10)
+	rows, err := reopened.List(testInstallation, "orders", "warehouse-main", 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +88,7 @@ func TestJournalReplaysIdenticalSinkAttemptUntilCompleted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	record := NewRecord(5, "key-5", "orders", "warehouse-main", nil, "orders.json", "sha", 7, nil, "claim")
+	record := NewRecord(testInstallation, 5, "key-5", "orders", "warehouse-main", nil, "orders.json", "sha", 7, nil, "claim")
 	if err := journal.BeginSinkAttempt(record); err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +127,7 @@ func TestJournalReplaysIdenticalSinkAttemptUntilCompleted(t *testing.T) {
 	if attempts != 0 {
 		t.Fatalf("expected sink attempt to clear after completion, got %d", attempts)
 	}
-	rows, err := reopened.List("orders", "warehouse-main", 10)
+	rows, err := reopened.List(testInstallation, "orders", "warehouse-main", 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +153,7 @@ func TestJournalRejectsChangedSinkReplay(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer journal.Close()
-			original := NewRecord(5, "key", "feed", "destination", nil, "data.json", "sha", 7, nil, "claim")
+			original := NewRecord(testInstallation, 5, "key", "feed", "destination", nil, "data.json", "sha", 7, nil, "claim")
 			if err := journal.BeginSinkAttempt(original); err != nil {
 				t.Fatal(err)
 			}
@@ -183,7 +183,7 @@ func TestJournalUsesPrivatePermissions(t *testing.T) {
 		t.Fatal(err)
 	}
 	externalRef := "file:///dataset.json"
-	if err := journal.Upsert(NewRecord(3, "key-3", "orders", "warehouse-main", nil, "orders.json", "sha", 7, &externalRef, "claim")); err != nil {
+	if err := journal.Upsert(NewRecord(testInstallation, 3, "key-3", "orders", "warehouse-main", nil, "orders.json", "sha", 7, &externalRef, "claim")); err != nil {
 		t.Fatal(err)
 	}
 	if err := journal.Close(); err != nil {

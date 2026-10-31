@@ -59,20 +59,26 @@ func (c *ControlPlane) EnrollNode(
 		RuntimeToken:    strings.TrimSpace(runtimeToken),
 		Metadata:        metadata,
 	}
-	err := c.request(ctx, http.MethodPost, "/exports/consumer/nodes/enroll", nil, input, &output)
+	err := c.request(ctx, http.MethodPost, "", "/exports/consumer/nodes/enroll", nil, input, &output)
+	if err == nil {
+		err = output.SourceIdentity.Validate()
+	}
 	return output, err
 }
 
 func (c *ControlPlane) NodeConfig(ctx context.Context) (api.NodeRuntimeConfigResponse, error) {
 	var output api.NodeRuntimeConfigResponse
-	err := c.request(ctx, http.MethodGet, "/exports/consumer/nodes/config", nil, nil, &output)
+	err := c.request(ctx, http.MethodGet, "", "/exports/consumer/nodes/config", nil, nil, &output)
+	if err == nil {
+		err = output.SourceIdentity.Validate()
+	}
 	return output, err
 }
 
-func (c *ControlPlane) Heartbeat(ctx context.Context, metadata map[string]string, nodeHealth health.Snapshot) (api.ConsumerNode, error) {
+func (c *ControlPlane) Heartbeat(ctx context.Context, installationID api.InstallationID, metadata map[string]string, nodeHealth health.Snapshot) (api.ConsumerNode, error) {
 	var output api.ConsumerNode
 	input := api.NodeHeartbeatRequest{Metadata: metadata, NodeHealth: nodeHealth}
-	err := c.request(ctx, http.MethodPost, "/exports/consumer/nodes/heartbeat", nil, input, &output)
+	err := c.request(ctx, http.MethodPost, installationID, "/exports/consumer/nodes/heartbeat", nil, input, &output)
 	return output, err
 }
 
@@ -81,43 +87,61 @@ func (c *ControlPlane) Readiness(ctx context.Context, feedAlias string, destinat
 	values := url.Values{}
 	values.Set("feed_alias", feedAlias)
 	values.Set("destination_alias", destinationAlias)
-	err := c.request(ctx, http.MethodGet, "/exports/consumer/readiness", values, nil, &output)
+	err := c.request(ctx, http.MethodGet, "", "/exports/consumer/readiness", values, nil, &output)
+	if err == nil {
+		err = output.SourceIdentity.Validate()
+	}
 	return output, err
 }
 
-func (c *ControlPlane) ClaimBatch(ctx context.Context, feedAlias string, destinationAlias string, limit int) (api.ClaimBatchResponse, error) {
+func (c *ControlPlane) ClaimBatch(ctx context.Context, installationID api.InstallationID, feedAlias string, destinationAlias string, limit int) (api.ClaimBatchResponse, error) {
 	var output api.ClaimBatchResponse
 	input := api.ClaimBatchRequest{
 		FeedAlias:        feedAlias,
 		DestinationAlias: destinationAlias,
 		Limit:            limit,
 	}
-	err := c.request(ctx, http.MethodPost, "/exports/consumer/deliveries/claim-batch", nil, input, &output)
+	err := c.request(ctx, http.MethodPost, installationID, "/exports/consumer/deliveries/claim-batch", nil, input, &output)
+	if err == nil {
+		for _, claim := range output.Claims {
+			if claim.Envelope == nil {
+				return output, api.ProtocolError{Message: "claim response has no delivery envelope"}
+			}
+			if err := claim.Envelope.SourceIdentity.Require(installationID); err != nil {
+				return output, err
+			}
+		}
+	}
 	return output, err
 }
 
-func (c *ControlPlane) Claim(ctx context.Context, deliveryID int, destinationAlias string) (api.ClaimedDelivery, error) {
+func (c *ControlPlane) Claim(ctx context.Context, installationID api.InstallationID, deliveryID int, destinationAlias string) (api.ClaimedDelivery, error) {
 	var output api.ClaimedDelivery
 	values := url.Values{}
 	values.Set("destination_alias", destinationAlias)
 	err := c.request(
 		ctx,
 		http.MethodPost,
+		installationID,
 		"/exports/consumer/deliveries/"+strconv.Itoa(deliveryID)+"/claim",
 		values,
 		nil,
 		&output,
 	)
+	if err == nil {
+		err = output.SourceIdentity.Require(installationID)
+	}
 	return output, err
 }
 
-func (c *ControlPlane) Ack(ctx context.Context, deliveryID int, destinationAlias string, claimToken string, externalRef *string) error {
+func (c *ControlPlane) Ack(ctx context.Context, installationID api.InstallationID, deliveryID int, destinationAlias string, claimToken string, externalRef *string) error {
 	values := url.Values{}
 	values.Set("destination_alias", destinationAlias)
 	input := api.AckRequest{ClaimToken: claimToken, ExternalRef: externalRef}
 	return c.request(
 		ctx,
 		http.MethodPost,
+		installationID,
 		"/exports/consumer/deliveries/"+strconv.Itoa(deliveryID)+"/ack",
 		values,
 		input,
@@ -125,22 +149,23 @@ func (c *ControlPlane) Ack(ctx context.Context, deliveryID int, destinationAlias
 	)
 }
 
-func (c *ControlPlane) AckBatch(ctx context.Context, destinationAlias string, items []api.AckBatchItemRequest) (api.AckBatchResponse, error) {
+func (c *ControlPlane) AckBatch(ctx context.Context, installationID api.InstallationID, destinationAlias string, items []api.AckBatchItemRequest) (api.AckBatchResponse, error) {
 	var output api.AckBatchResponse
 	values := url.Values{}
 	values.Set("destination_alias", destinationAlias)
 	input := api.AckBatchRequest{Items: items}
-	err := c.request(ctx, http.MethodPost, "/exports/consumer/deliveries/ack-batch", values, input, &output)
+	err := c.request(ctx, http.MethodPost, installationID, "/exports/consumer/deliveries/ack-batch", values, input, &output)
 	return output, err
 }
 
-func (c *ControlPlane) Reject(ctx context.Context, deliveryID int, destinationAlias string, claimToken string, reason string) error {
+func (c *ControlPlane) Reject(ctx context.Context, installationID api.InstallationID, deliveryID int, destinationAlias string, claimToken string, reason string) error {
 	values := url.Values{}
 	values.Set("destination_alias", destinationAlias)
 	input := api.RejectRequest{ClaimToken: claimToken, Reason: reason}
 	return c.request(
 		ctx,
 		http.MethodPost,
+		installationID,
 		"/exports/consumer/deliveries/"+strconv.Itoa(deliveryID)+"/reject",
 		values,
 		input,
@@ -151,6 +176,7 @@ func (c *ControlPlane) Reject(ctx context.Context, deliveryID int, destinationAl
 func (c *ControlPlane) request(
 	ctx context.Context,
 	method string,
+	installationID api.InstallationID,
 	path string,
 	query url.Values,
 	input any,
@@ -173,6 +199,12 @@ func (c *ControlPlane) request(
 	request, err := http.NewRequestWithContext(ctx, method, endpoint, body)
 	if err != nil {
 		return err
+	}
+	if installationID != "" {
+		if err := installationID.Validate(); err != nil {
+			return err
+		}
+		request.Header.Set(api.InstallationHeader, string(installationID))
 	}
 	if c.consumerToken != "" {
 		request.Header.Set("Authorization", "Bearer "+c.consumerToken)

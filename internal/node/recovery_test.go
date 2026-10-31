@@ -52,7 +52,7 @@ func TestRecoveryAfterAcceptedWriteWithRealIdempotentSinks(t *testing.T) {
 					t.Fatal(err)
 				}
 				verify = func() {
-					files, err := filepath.Glob(filepath.Join(root, "orders", "*"))
+					files, err := filepath.Glob(filepath.Join(root, string(testInstallation), "orders", "*"))
 					if err != nil || len(files) != 1 {
 						t.Fatalf("expected one file, files=%v err=%v", files, err)
 					}

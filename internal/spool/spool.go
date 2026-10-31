@@ -89,6 +89,9 @@ func (s *Spool) Download(
 	grant api.DownloadGrant,
 	open func(context.Context, api.DownloadGrant) (io.ReadCloser, error),
 ) (Payload, error) {
+	if err := grant.SourceIdentity.Validate(); err != nil {
+		return Payload{}, err
+	}
 	if grant.SizeBytes > s.maxObjectSizeBytes {
 		return Payload{}, PayloadValidationError{Message: "export payload exceeds configured object size limit"}
 	}
@@ -101,7 +104,7 @@ func (s *Spool) Download(
 	}
 	defer reader.Close()
 
-	tmp, err := os.CreateTemp(s.rootDir, fmt.Sprintf(".delivery-%d.*.tmp", deliveryID))
+	tmp, err := os.CreateTemp(s.rootDir, fmt.Sprintf(".delivery-%s-%d.*.tmp", grant.InstallationID, deliveryID))
 	if err != nil {
 		return Payload{}, err
 	}
@@ -155,7 +158,7 @@ func (s *Spool) Download(
 	if sum != grant.SHA256 {
 		return Payload{}, PayloadValidationError{Message: "downloaded export payload checksum mismatch"}
 	}
-	finalPath := filepath.Join(s.rootDir, fmt.Sprintf("delivery-%d-%s.payload", deliveryID, sum[:16]))
+	finalPath := filepath.Join(s.rootDir, fmt.Sprintf("delivery-%s-%d-%s.payload", grant.InstallationID, deliveryID, sum[:16]))
 	previousSize := int64(0)
 	if stat, err := os.Stat(finalPath); err == nil {
 		previousSize = stat.Size()

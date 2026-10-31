@@ -38,16 +38,18 @@ const (
 )
 
 type ControlPlane interface {
-	ClaimBatch(ctx context.Context, feedAlias string, destinationAlias string, limit int) (api.ClaimBatchResponse, error)
-	Claim(ctx context.Context, deliveryID int, destinationAlias string) (api.ClaimedDelivery, error)
-	Ack(ctx context.Context, deliveryID int, destinationAlias string, claimToken string, externalRef *string) error
-	AckBatch(ctx context.Context, destinationAlias string, items []api.AckBatchItemRequest) (api.AckBatchResponse, error)
-	Reject(ctx context.Context, deliveryID int, destinationAlias string, claimToken string, reason string) error
+	Readiness(ctx context.Context, feedAlias string, destinationAlias string) (api.ConsumerReadiness, error)
+	ClaimBatch(ctx context.Context, installationID api.InstallationID, feedAlias string, destinationAlias string, limit int) (api.ClaimBatchResponse, error)
+	Claim(ctx context.Context, installationID api.InstallationID, deliveryID int, destinationAlias string) (api.ClaimedDelivery, error)
+	Ack(ctx context.Context, installationID api.InstallationID, deliveryID int, destinationAlias string, claimToken string, externalRef *string) error
+	AckBatch(ctx context.Context, installationID api.InstallationID, destinationAlias string, items []api.AckBatchItemRequest) (api.AckBatchResponse, error)
+	Reject(ctx context.Context, installationID api.InstallationID, deliveryID int, destinationAlias string, claimToken string, reason string) error
 }
 
 type DataPlane interface {
 	DownloadGrantsBatch(
 		ctx context.Context,
+		installationID api.InstallationID,
 		destinationAlias string,
 		items []api.DownloadGrantBatchItemRequest,
 	) (api.DownloadGrantBatchResponse, error)
@@ -132,7 +134,30 @@ func (n *Node) RunForever(ctx context.Context) error {
 }
 
 func (n *Node) RunOnce(ctx context.Context) (RunOnceResult, error) {
-	pending, err := n.flushPendingAcks(ctx)
+	ready, err := n.cp.Readiness(ctx, n.cfg.FeedAlias, n.cfg.DestinationAlias)
+	if err != nil {
+		var protocolErr api.ProtocolError
+		if errors.As(err, &protocolErr) {
+			return RunOnceResult{}, err
+		}
+		n.logOperation("source_discovery", "error", failureReason(err), 0)
+		return RunOnceResult{RetryAfterSec: apiRetryAfter(err)}, nil
+	}
+	if err := ready.SourceIdentity.Validate(); err != nil {
+		return RunOnceResult{}, err
+	}
+	if ready.Status != "ready" || !ready.SubscriptionActive || ready.FeedAlias != n.cfg.FeedAlias || ready.DestinationAlias != n.cfg.DestinationAlias || ready.ConsumerAlias != n.cfg.ConsumerAlias {
+		return RunOnceResult{}, api.ProtocolError{Message: "source discovery does not match configured consumer route"}
+	}
+	source := ready.InstallationID
+	retired, err := n.journal.RetireOtherInstallations(source)
+	if err != nil {
+		return RunOnceResult{}, err
+	}
+	if retired > 0 {
+		n.logger.Warn("retired pending metadata from previous installation", "retired_records", retired, "installation_id", source)
+	}
+	pending, err := n.flushPendingAcks(ctx, source)
 	if err != nil {
 		return RunOnceResult{}, err
 	}
@@ -140,7 +165,7 @@ func (n *Node) RunOnce(ctx context.Context) (RunOnceResult, error) {
 		return pending, nil
 	}
 
-	claimBatch, err := n.cp.ClaimBatch(ctx, n.cfg.FeedAlias, n.cfg.DestinationAlias, n.cfg.BatchSize)
+	claimBatch, err := n.cp.ClaimBatch(ctx, source, n.cfg.FeedAlias, n.cfg.DestinationAlias, n.cfg.BatchSize)
 	if err != nil {
 		n.logOperation("claim", "error", failureReason(err), 0)
 		return RunOnceResult{RetryAfterSec: apiRetryAfter(err)}, nil
@@ -167,7 +192,7 @@ func (n *Node) RunOnce(ctx context.Context) (RunOnceResult, error) {
 			ClaimToken: claim.ClaimToken,
 		})
 	}
-	grantBatch, err := n.dp.DownloadGrantsBatch(ctx, n.cfg.DestinationAlias, grantItems)
+	grantBatch, err := n.dp.DownloadGrantsBatch(ctx, source, n.cfg.DestinationAlias, grantItems)
 	if err != nil {
 		n.logOperation("grant", "error", failureReason(err), 0)
 		return RunOnceResult{Seen: len(claimBatch.Claims), RetryAfterSec: apiRetryAfter(err)}, nil
@@ -199,7 +224,7 @@ func (n *Node) RunOnce(ctx context.Context) (RunOnceResult, error) {
 		if !ok {
 			continue
 		}
-		result := n.processClaimWithDrain(ctx, claim, grant)
+		result := n.processClaimWithDrain(ctx, source, claim, grant)
 		if result.progressed {
 			progressed++
 		}
@@ -209,17 +234,17 @@ func (n *Node) RunOnce(ctx context.Context) (RunOnceResult, error) {
 		retryAfter = maxRetryAfter(retryAfter, result.retryAfterSec)
 	}
 
-	ackResult := n.ackCompletedBatch(ctx, ackRequests)
+	ackResult := n.ackCompletedBatch(ctx, source, ackRequests)
 	retryAfter = maxRetryAfter(retryAfter, ackResult.RetryAfterSec)
 	return RunOnceResult{Seen: len(claimBatch.Claims), Progressed: progressed, RetryAfterSec: retryAfter}, nil
 }
 
-func (n *Node) processClaimWithDrain(ctx context.Context, claim api.ClaimedDelivery, grant api.DownloadGrant) claimResult {
+func (n *Node) processClaimWithDrain(ctx context.Context, source api.InstallationID, claim api.ClaimedDelivery, grant api.DownloadGrant) claimResult {
 	child, cancel := context.WithCancel(ctx)
 	defer cancel()
 	resultCh := make(chan claimResult, 1)
 	go func() {
-		resultCh <- n.processClaim(child, claim, grant)
+		resultCh <- n.processClaim(child, source, claim, grant)
 	}()
 	select {
 	case result := <-resultCh:
@@ -240,7 +265,7 @@ func (n *Node) processClaimWithDrain(ctx context.Context, claim api.ClaimedDeliv
 	}
 }
 
-func (n *Node) processClaim(ctx context.Context, claim api.ClaimedDelivery, grant api.DownloadGrant) claimResult {
+func (n *Node) processClaim(ctx context.Context, source api.InstallationID, claim api.ClaimedDelivery, grant api.DownloadGrant) claimResult {
 	envelope := claim.Envelope
 	if envelope == nil {
 		return n.recoverableClaimFailure(
@@ -250,6 +275,12 @@ func (n *Node) processClaim(ctx context.Context, claim api.ClaimedDelivery, gran
 		)
 	}
 	deliveryID := envelope.Delivery.ID
+	if err := envelope.SourceIdentity.Require(source); err != nil {
+		return n.recoverableClaimFailure(deliveryID, "processing", err)
+	}
+	if err := grant.SourceIdentity.Require(source); err != nil {
+		return n.recoverableClaimFailure(deliveryID, "processing", err)
+	}
 	if envelope.DestinationAlias != n.cfg.DestinationAlias {
 		return n.recoverableClaimFailure(deliveryID, "processing", fmt.Errorf("export delivery route does not match consumer destination"))
 	}
@@ -265,7 +296,7 @@ func (n *Node) processClaim(ctx context.Context, claim api.ClaimedDelivery, gran
 	if err != nil {
 		if isPayloadValidation(err) {
 			n.logger.Error("export delivery payload validation failed", "delivery_id", deliveryID, "error", err)
-			n.rejectOwned(ctx, deliveryID, claim.ClaimToken, err)
+			n.rejectOwned(ctx, source, deliveryID, claim.ClaimToken, err)
 			return claimResult{progressed: true}
 		}
 		return n.recoverableClaimFailure(deliveryID, "download", err)
@@ -277,6 +308,7 @@ func (n *Node) processClaim(ctx context.Context, claim api.ClaimedDelivery, gran
 		return n.recoverableClaimFailure(deliveryID, "ack", err)
 	}
 	pendingRecord := pendingack.NewRecord(
+		source,
 		deliveryID,
 		idempotency.Key(*envelope),
 		envelope.FeedAlias,
@@ -297,11 +329,11 @@ func (n *Node) processClaim(ctx context.Context, claim api.ClaimedDelivery, gran
 	if err != nil {
 		var sinkErr sink.Error
 		if errors.As(err, &sinkErr) && !sinkErr.Retryable {
-			if deleteErr := n.journal.DeleteSinkAttempt(deliveryID); deleteErr != nil {
+			if deleteErr := n.journal.DeleteSinkAttempt(source, deliveryID); deleteErr != nil {
 				return n.recoverableClaimFailure(deliveryID, "ack", deleteErr)
 			}
 			n.logger.Error("export delivery sink rejected payload", "delivery_id", deliveryID, "error", err)
-			n.rejectOwned(ctx, deliveryID, claim.ClaimToken, err)
+			n.rejectOwned(ctx, source, deliveryID, claim.ClaimToken, err)
 			return claimResult{progressed: true}
 		}
 		return n.recoverableClaimFailure(deliveryID, "sink_write", err)
@@ -333,8 +365,8 @@ func (n *Node) recoverableClaimFailure(deliveryID int, operation string, err err
 	return claimResult{retryAfterSec: retryAfter}
 }
 
-func (n *Node) flushPendingAcks(ctx context.Context) (RunOnceResult, error) {
-	records, err := n.journal.List(n.cfg.FeedAlias, n.cfg.DestinationAlias, n.cfg.BatchSize)
+func (n *Node) flushPendingAcks(ctx context.Context, source api.InstallationID) (RunOnceResult, error) {
+	records, err := n.journal.List(source, n.cfg.FeedAlias, n.cfg.DestinationAlias, n.cfg.BatchSize)
 	if err != nil {
 		return RunOnceResult{}, err
 	}
@@ -343,14 +375,14 @@ func (n *Node) flushPendingAcks(ctx context.Context) (RunOnceResult, error) {
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	for _, record := range records {
-		if err := n.journal.MarkAttempt(record.DeliveryID, now); err != nil {
+		if err := n.journal.MarkAttempt(source, record.DeliveryID, now); err != nil {
 			return RunOnceResult{}, err
 		}
 	}
-	return n.ackPendingRecordsBatch(ctx, records), nil
+	return n.ackPendingRecordsBatch(ctx, source, records), nil
 }
 
-func (n *Node) ackPendingRecordsBatch(ctx context.Context, records []pendingack.Record) RunOnceResult {
+func (n *Node) ackPendingRecordsBatch(ctx context.Context, source api.InstallationID, records []pendingack.Record) RunOnceResult {
 	requests := make([]api.AckBatchItemRequest, 0, len(records))
 	for _, record := range records {
 		requests = append(requests, api.AckBatchItemRequest{
@@ -359,7 +391,7 @@ func (n *Node) ackPendingRecordsBatch(ctx context.Context, records []pendingack.
 			ExternalRef: record.ExternalRef,
 		})
 	}
-	batch, err := n.cp.AckBatch(ctx, n.cfg.DestinationAlias, requests)
+	batch, err := n.cp.AckBatch(ctx, source, n.cfg.DestinationAlias, requests)
 	if err != nil {
 		n.logOperation("ack", "error", failureReason(err), 0)
 		return RunOnceResult{RetryAfterSec: apiRetryAfter(err)}
@@ -367,7 +399,7 @@ func (n *Node) ackPendingRecordsBatch(ctx context.Context, records []pendingack.
 	progressed := 0
 	retryAfter := maxBatchRetryAfter(batch.Errors)
 	for _, delivery := range batch.Deliveries {
-		_ = n.journal.Delete(delivery.ID)
+		_ = n.journal.Delete(source, delivery.ID)
 		n.logOperation("ack", "success", "", delivery.ID)
 		progressed++
 	}
@@ -390,11 +422,11 @@ func (n *Node) ackPendingRecordsBatch(ctx context.Context, records []pendingack.
 	return RunOnceResult{Progressed: progressed, RetryAfterSec: retryAfter}
 }
 
-func (n *Node) ackCompletedBatch(ctx context.Context, requests []api.AckBatchItemRequest) RunOnceResult {
+func (n *Node) ackCompletedBatch(ctx context.Context, source api.InstallationID, requests []api.AckBatchItemRequest) RunOnceResult {
 	if len(requests) == 0 {
 		return RunOnceResult{}
 	}
-	batch, err := n.cp.AckBatch(ctx, n.cfg.DestinationAlias, requests)
+	batch, err := n.cp.AckBatch(ctx, source, n.cfg.DestinationAlias, requests)
 	if err != nil {
 		n.logOperation("ack", "error", failureReason(err), 0)
 		return RunOnceResult{RetryAfterSec: apiRetryAfter(err)}
@@ -402,7 +434,7 @@ func (n *Node) ackCompletedBatch(ctx context.Context, requests []api.AckBatchIte
 	progressed := 0
 	retryAfter := maxBatchRetryAfter(batch.Errors)
 	for _, delivery := range batch.Deliveries {
-		_ = n.journal.Delete(delivery.ID)
+		_ = n.journal.Delete(source, delivery.ID)
 		n.logOperation("ack", "success", "", delivery.ID)
 		progressed++
 	}
@@ -413,29 +445,29 @@ func (n *Node) ackCompletedBatch(ctx context.Context, requests []api.AckBatchIte
 }
 
 func (n *Node) reclaimPendingAck(ctx context.Context, record pendingack.Record) claimResult {
-	claim, err := n.cp.Claim(ctx, record.DeliveryID, record.DestinationAlias)
+	claim, err := n.cp.Claim(ctx, record.InstallationID, record.DeliveryID, record.DestinationAlias)
 	if err != nil {
 		n.logger.Info("export delivery pending ack reclaim skipped", "delivery_id", record.DeliveryID, "error", err)
 		n.logOperation("claim", "error", failureReason(err), record.DeliveryID)
 		return claimResult{retryAfterSec: apiRetryAfter(err)}
 	}
 	n.logOperation("claim", "success", "", record.DeliveryID)
-	if err := n.journal.UpdateClaimToken(record.DeliveryID, claim.ClaimToken); err != nil {
+	if err := n.journal.UpdateClaimToken(record.InstallationID, record.DeliveryID, claim.ClaimToken); err != nil {
 		return n.recoverableClaimFailure(record.DeliveryID, "ack", err)
 	}
-	if err := n.cp.Ack(ctx, record.DeliveryID, record.DestinationAlias, claim.ClaimToken, record.ExternalRef); err != nil {
+	if err := n.cp.Ack(ctx, record.InstallationID, record.DeliveryID, record.DestinationAlias, claim.ClaimToken, record.ExternalRef); err != nil {
 		n.logOperation("ack", "error", failureReason(err), record.DeliveryID)
 		return claimResult{retryAfterSec: apiRetryAfter(err)}
 	}
-	_ = n.journal.Delete(record.DeliveryID)
+	_ = n.journal.Delete(record.InstallationID, record.DeliveryID)
 	n.logOperation("ack", "success", "", record.DeliveryID)
 	return claimResult{progressed: true}
 }
 
-func (n *Node) rejectOwned(ctx context.Context, deliveryID int, claimToken string, err error) {
+func (n *Node) rejectOwned(ctx context.Context, source api.InstallationID, deliveryID int, claimToken string, err error) {
 	reason := rejectReason(err)
 	retryErr := n.retryVoid(ctx, "reject", func() error {
-		return n.cp.Reject(ctx, deliveryID, n.cfg.DestinationAlias, claimToken, reason)
+		return n.cp.Reject(ctx, source, deliveryID, n.cfg.DestinationAlias, claimToken, reason)
 	})
 	if retryErr != nil {
 		n.logger.Error("export delivery reject failed", "delivery_id", deliveryID, "error", retryErr)

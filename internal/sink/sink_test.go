@@ -84,7 +84,7 @@ func TestFileSinkRejectsChecksumDrift(t *testing.T) {
 	if _, err := fileSink.Write(context.Background(), envelope(), grant, spool.Payload{Path: payloadPath}); err != nil {
 		t.Fatal(err)
 	}
-	target := filepath.Join(root, "orders", "42-dataset.json")
+	target := filepath.Join(root, string(testInstallation), "orders", "42-dataset.json")
 	if err := os.WriteFile(target, []byte("different"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +159,7 @@ func TestHTTPSinkSendsStableIdempotencyHeaders(t *testing.T) {
 	}
 	if headers.Get("x-stream-miner-delivery-id") != "42" ||
 		headers.Get("x-stream-miner-destination") != "warehouse-main" ||
-		headers.Get("x-stream-miner-idempotency-key") != "stream-miner:export:orders:warehouse-main:42" ||
+		headers.Get("x-stream-miner-idempotency-key") != "stream-miner:export:"+string(testInstallation)+":orders:warehouse-main:42" ||
 		headers.Get("x-stream-miner-sha256") != grant.SHA256 {
 		t.Fatalf("missing stable sink headers: %+v", headers)
 	}
@@ -167,7 +167,7 @@ func TestHTTPSinkSendsStableIdempotencyHeaders(t *testing.T) {
 
 func grantFor(payload []byte) api.DownloadGrant {
 	digest := sha256.Sum256(payload)
-	return api.DownloadGrant{
+	return api.DownloadGrant{SourceIdentity: testSource,
 		SizeBytes:         int64(len(payload)),
 		SHA256:            hex.EncodeToString(digest[:]),
 		SuggestedFilename: "dataset.json",
@@ -175,7 +175,7 @@ func grantFor(payload []byte) api.DownloadGrant {
 }
 
 func envelope() api.DeliveryEnvelope {
-	return api.DeliveryEnvelope{
+	return api.DeliveryEnvelope{SourceIdentity: testSource,
 		Delivery:         api.Delivery{ID: 42, Status: "claimed", AttemptCount: 1},
 		FeedAlias:        "orders",
 		DestinationAlias: "warehouse-main",

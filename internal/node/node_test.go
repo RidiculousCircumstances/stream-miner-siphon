@@ -313,7 +313,7 @@ func TestRunOnceFlushesPendingAckBeforeNewClaims(t *testing.T) {
 	writer := &recordingSink{}
 	consumer := newTestNode(t, cp, dp, writer)
 	externalRef := "file:///already-written"
-	err := consumer.journal.Upsert(pendingack.NewRecord(
+	err := consumer.journal.Upsert(pendingack.NewRecord(testInstallation,
 		7,
 		idempotency.Key(envelope),
 		envelope.FeedAlias,
@@ -356,7 +356,7 @@ func TestRunOnceStopsBeforeNewClaimsWhenPendingAckFlushFails(t *testing.T) {
 	writer := &recordingSink{}
 	consumer := newTestNode(t, cp, dp, writer)
 	externalRef := "file:///already-written"
-	err := consumer.journal.Upsert(pendingack.NewRecord(
+	err := consumer.journal.Upsert(pendingack.NewRecord(testInstallation,
 		7,
 		idempotency.Key(envelope),
 		envelope.FeedAlias,
@@ -406,7 +406,7 @@ func TestRunOnceReclaimsPendingAckWhenStoredClaimTokenIsStale(t *testing.T) {
 	writer := &recordingSink{}
 	consumer := newTestNode(t, cp, dp, writer)
 	externalRef := "file:///already-written"
-	err := consumer.journal.Upsert(pendingack.NewRecord(
+	err := consumer.journal.Upsert(pendingack.NewRecord(testInstallation,
 		7,
 		idempotency.Key(envelope),
 		envelope.FeedAlias,
@@ -554,7 +554,7 @@ func newTestNodeWithSpool(
 }
 
 func testEnvelope(deliveryID int) api.DeliveryEnvelope {
-	return api.DeliveryEnvelope{
+	return api.DeliveryEnvelope{SourceIdentity: testSource,
 		Delivery:         api.Delivery{ID: deliveryID, Status: "claimed", AttemptCount: 1},
 		FeedAlias:        "orders",
 		ConsumerAlias:    "consumer",
@@ -566,7 +566,7 @@ func testEnvelope(deliveryID int) api.DeliveryEnvelope {
 }
 
 func testGrant(payload []byte) api.DownloadGrant {
-	return api.DownloadGrant{
+	return api.DownloadGrant{SourceIdentity: testSource,
 		URL:               "https://dp.example.com/object",
 		Headers:           map[string]string{},
 		SizeBytes:         int64(len(payload)),
@@ -581,6 +581,9 @@ func testSHA(payload []byte) string {
 }
 
 type fakeCP struct {
+	source          api.SourceIdentity
+	discoveryErr    error
+	requestSources  []api.InstallationID
 	claimBatch      api.ClaimBatchResponse
 	claimBatchErr   error
 	ackBatch        api.AckBatchResponse
@@ -593,7 +596,7 @@ type fakeCP struct {
 	rejects         []rejectCall
 }
 
-func (f *fakeCP) ClaimBatch(context.Context, string, string, int) (api.ClaimBatchResponse, error) {
+func (f *fakeCP) ClaimBatch(context.Context, api.InstallationID, string, string, int) (api.ClaimBatchResponse, error) {
 	f.claimBatchCalls++
 	if f.claimBatchErr != nil {
 		return api.ClaimBatchResponse{}, f.claimBatchErr
@@ -601,7 +604,7 @@ func (f *fakeCP) ClaimBatch(context.Context, string, string, int) (api.ClaimBatc
 	return f.claimBatch, nil
 }
 
-func (f *fakeCP) Claim(_ context.Context, deliveryID int, _ string) (api.ClaimedDelivery, error) {
+func (f *fakeCP) Claim(_ context.Context, _ api.InstallationID, deliveryID int, _ string) (api.ClaimedDelivery, error) {
 	f.claimCalls++
 	if f.claimResponse.ClaimToken == "" {
 		return api.ClaimedDelivery{Delivery: api.Delivery{ID: deliveryID}, ClaimToken: "claim"}, nil
@@ -609,7 +612,7 @@ func (f *fakeCP) Claim(_ context.Context, deliveryID int, _ string) (api.Claimed
 	return f.claimResponse, nil
 }
 
-func (f *fakeCP) Ack(_ context.Context, deliveryID int, _ string, claimToken string, externalRef *string) error {
+func (f *fakeCP) Ack(_ context.Context, _ api.InstallationID, deliveryID int, _ string, claimToken string, externalRef *string) error {
 	f.ackCalls = append(f.ackCalls, ackCall{
 		DeliveryID:  deliveryID,
 		ClaimToken:  claimToken,
@@ -618,7 +621,8 @@ func (f *fakeCP) Ack(_ context.Context, deliveryID int, _ string, claimToken str
 	return nil
 }
 
-func (f *fakeCP) AckBatch(_ context.Context, _ string, items []api.AckBatchItemRequest) (api.AckBatchResponse, error) {
+func (f *fakeCP) AckBatch(_ context.Context, source api.InstallationID, _ string, items []api.AckBatchItemRequest) (api.AckBatchResponse, error) {
+	f.requestSources = append(f.requestSources, source)
 	if f.ackBatchErr != nil {
 		return api.AckBatchResponse{}, f.ackBatchErr
 	}
@@ -626,7 +630,7 @@ func (f *fakeCP) AckBatch(_ context.Context, _ string, items []api.AckBatchItemR
 	return f.ackBatch, nil
 }
 
-func (f *fakeCP) Reject(_ context.Context, deliveryID int, _ string, claimToken string, reason string) error {
+func (f *fakeCP) Reject(_ context.Context, _ api.InstallationID, deliveryID int, _ string, claimToken string, reason string) error {
 	f.rejects = append(f.rejects, rejectCall{
 		DeliveryID: deliveryID,
 		ClaimToken: claimToken,
@@ -643,6 +647,7 @@ type fakeDP struct {
 
 func (f *fakeDP) DownloadGrantsBatch(
 	_ context.Context,
+	_ api.InstallationID,
 	_ string,
 	items []api.DownloadGrantBatchItemRequest,
 ) (api.DownloadGrantBatchResponse, error) {
@@ -718,3 +723,14 @@ type rejectCall struct {
 }
 
 func intPtr(value int) *int { return &value }
+
+func (f *fakeCP) Readiness(_ context.Context, feed, destination string) (api.ConsumerReadiness, error) {
+	if f.discoveryErr != nil {
+		return api.ConsumerReadiness{}, f.discoveryErr
+	}
+	source := f.source
+	if source.InstallationID == "" {
+		source = testSource
+	}
+	return api.ConsumerReadiness{SourceIdentity: source, Status: "ready", ConsumerAlias: "consumer", FeedAlias: feed, DestinationAlias: destination, SubscriptionActive: true}, nil
+}

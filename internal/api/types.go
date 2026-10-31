@@ -43,11 +43,13 @@ type NodeEnrollRequest struct {
 }
 
 type NodeEnrollResponse struct {
+	SourceIdentity
 	Node   ConsumerNode `json:"node"`
 	Config NodeConfig   `json:"config"`
 }
 
 type NodeRuntimeConfigResponse struct {
+	SourceIdentity
 	Node             ConsumerNode `json:"node"`
 	ConsumerAlias    string       `json:"consumer_alias"`
 	DestinationAlias string       `json:"destination_alias"`
@@ -70,6 +72,7 @@ type Delivery struct {
 }
 
 type DeliveryEnvelope struct {
+	SourceIdentity
 	Delivery         Delivery   `json:"delivery"`
 	FeedAlias        string     `json:"feed_alias"`
 	SourceGroupAlias string     `json:"source_group_alias"`
@@ -84,6 +87,7 @@ type DeliveryEnvelope struct {
 }
 
 type ClaimedDelivery struct {
+	SourceIdentity
 	Delivery   Delivery          `json:"delivery"`
 	Envelope   *DeliveryEnvelope `json:"envelope,omitempty"`
 	ClaimToken string            `json:"claim_token"`
@@ -135,6 +139,7 @@ type RejectRequest struct {
 }
 
 type ConsumerReadiness struct {
+	SourceIdentity
 	Status             string `json:"status"`
 	ConsumerAlias      string `json:"consumer_alias"`
 	DestinationAlias   string `json:"destination_alias"`
@@ -143,6 +148,7 @@ type ConsumerReadiness struct {
 }
 
 type DownloadGrant struct {
+	SourceIdentity
 	URL               string            `json:"url"`
 	Headers           map[string]string `json:"headers"`
 	ExpiresAt         time.Time         `json:"expires_at"`

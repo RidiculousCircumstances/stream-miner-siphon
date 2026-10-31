@@ -16,13 +16,15 @@ import (
 func TestControlPlaneSendsTokenAndClaimTokenOnTerminalUpdates(t *testing.T) {
 	var bodies []map[string]any
 	var authorizations []string
+	var installations []string
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		authorizations = append(authorizations, request.Header.Get("Authorization"))
+		installations = append(installations, request.Header.Get(api.InstallationHeader))
 		bodies = append(bodies, requestBody(t, request))
 		writer.Header().Set("Content-Type", "application/json")
 		switch request.URL.Path {
 		case "/exports/consumer/deliveries/10/claim":
-			_, _ = writer.Write([]byte(`{"delivery":{"id":10,"status":"claimed","attempt_count":1},"claim_token":"claim-token"}`))
+			_, _ = writer.Write([]byte(`{"installation_id":"11111111-1111-4111-8111-111111111111","protocol_version":2,"delivery":{"id":10,"status":"claimed","attempt_count":1},"claim_token":"claim-token"}`))
 		case "/exports/consumer/deliveries/10/ack", "/exports/consumer/deliveries/10/reject":
 			_, _ = writer.Write([]byte(`{}`))
 		default:
@@ -34,15 +36,15 @@ func TestControlPlaneSendsTokenAndClaimTokenOnTerminalUpdates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	claim, err := cp.Claim(context.Background(), 10, "warehouse-main")
+	claim, err := cp.Claim(context.Background(), testInstallation, 10, "warehouse-main")
 	if err != nil {
 		t.Fatal(err)
 	}
 	externalRef := "sink://orders/1"
-	if err := cp.Ack(context.Background(), 10, "warehouse-main", claim.ClaimToken, &externalRef); err != nil {
+	if err := cp.Ack(context.Background(), testInstallation, 10, "warehouse-main", claim.ClaimToken, &externalRef); err != nil {
 		t.Fatal(err)
 	}
-	if err := cp.Reject(context.Background(), 10, "warehouse-main", claim.ClaimToken, "sink failed"); err != nil {
+	if err := cp.Reject(context.Background(), testInstallation, 10, "warehouse-main", claim.ClaimToken, "sink failed"); err != nil {
 		t.Fatal(err)
 	}
 	if claim.ClaimToken != "claim-token" {
@@ -51,6 +53,11 @@ func TestControlPlaneSendsTokenAndClaimTokenOnTerminalUpdates(t *testing.T) {
 	for _, header := range authorizations {
 		if header != "Bearer consumer-token" {
 			t.Fatalf("unexpected Authorization header %q", header)
+		}
+	}
+	for _, source := range installations {
+		if source != string(testInstallation) {
+			t.Fatalf("missing source qualification: %q", source)
 		}
 	}
 	if bodies[1]["claim_token"] != "claim-token" || bodies[2]["claim_token"] != "claim-token" {
@@ -66,11 +73,14 @@ func TestControlPlaneReadinessDoesNotListOrClaimDeliveries(t *testing.T) {
 			http.NotFound(writer, request)
 			return
 		}
+		if request.Header.Get(api.InstallationHeader) != "" {
+			t.Fatal("discovery requires no prior source")
+		}
 		if request.Header.Get("Authorization") != "Bearer consumer-token" {
 			t.Fatalf("missing consumer token")
 		}
 		writer.Header().Set("Content-Type", "application/json")
-		_, _ = writer.Write([]byte(`{"status":"ready","consumer_alias":"warehouse","destination_alias":"warehouse-main","feed_alias":"orders","subscription_active":true}`))
+		_, _ = writer.Write([]byte(`{"installation_id":"11111111-1111-4111-8111-111111111111","protocol_version":2,"status":"ready","consumer_alias":"warehouse","destination_alias":"warehouse-main","feed_alias":"orders","subscription_active":true}`))
 	}))
 	t.Cleanup(server.Close)
 	cp, err := NewControlPlane(server.URL, "consumer-token", time.Second)
@@ -111,7 +121,7 @@ func TestControlPlaneHeartbeatSendsTypedNodeHealth(t *testing.T) {
 		health.ReasonPendingAckBlocked,
 		map[string]health.CheckState{"pending_ack_journal": health.CheckWarning, "control_plane": health.CheckOK},
 	).WithPendingAckCount(2)
-	if _, err := cp.Heartbeat(context.Background(), map[string]string{"runtime": "go"}, snapshot); err != nil {
+	if _, err := cp.Heartbeat(context.Background(), testInstallation, map[string]string{"runtime": "go"}, snapshot); err != nil {
 		t.Fatal(err)
 	}
 	nodeHealth, ok := body["node_health"].(map[string]any)
@@ -136,10 +146,10 @@ func TestControlPlaneEnrollmentDoesNotRequireBearerAndRuntimeConfigUsesToken(t *
 		case "/exports/consumer/nodes/enroll":
 			enrollAuthorization = request.Header.Get("Authorization")
 			enrollmentRuntimeToken = requestBody(t, request)["runtime_token"].(string)
-			_, _ = writer.Write([]byte(`{"node":{"id":7,"consumer_alias":"warehouse","destination_alias":"main","feed_alias":"orders","alias":"node-a","status":"active","config_version":1,"config":{"data_plane_url":"https://dp.example.com","sink":"file","max_object_size_bytes":100,"spool_max_bytes":1000,"batch_size":5,"poll_interval_sec":1,"retry_attempts":2,"retry_backoff_sec":1,"drain_timeout_sec":30,"control_plane_timeout_sec":5,"data_plane_timeout_sec":10,"http_sink_timeout_sec":10,"refresh_after_sec":60}},"config":{"data_plane_url":"https://dp.example.com","sink":"file","max_object_size_bytes":100,"spool_max_bytes":1000,"batch_size":5,"poll_interval_sec":1,"retry_attempts":2,"retry_backoff_sec":1,"drain_timeout_sec":30,"control_plane_timeout_sec":5,"data_plane_timeout_sec":10,"http_sink_timeout_sec":10,"refresh_after_sec":60}}`))
+			_, _ = writer.Write([]byte(`{"installation_id":"11111111-1111-4111-8111-111111111111","protocol_version":2,"node":{"id":7,"consumer_alias":"warehouse","destination_alias":"main","feed_alias":"orders","alias":"node-a","status":"active","config_version":1,"config":{"data_plane_url":"https://dp.example.com","sink":"file","max_object_size_bytes":100,"spool_max_bytes":1000,"batch_size":5,"poll_interval_sec":1,"retry_attempts":2,"retry_backoff_sec":1,"drain_timeout_sec":30,"control_plane_timeout_sec":5,"data_plane_timeout_sec":10,"http_sink_timeout_sec":10,"refresh_after_sec":60}},"config":{"data_plane_url":"https://dp.example.com","sink":"file","max_object_size_bytes":100,"spool_max_bytes":1000,"batch_size":5,"poll_interval_sec":1,"retry_attempts":2,"retry_backoff_sec":1,"drain_timeout_sec":30,"control_plane_timeout_sec":5,"data_plane_timeout_sec":10,"http_sink_timeout_sec":10,"refresh_after_sec":60}}`))
 		case "/exports/consumer/nodes/config":
 			configAuthorization = request.Header.Get("Authorization")
-			_, _ = writer.Write([]byte(`{"node":{"id":7,"consumer_alias":"warehouse","destination_alias":"main","feed_alias":"orders","alias":"node-a","status":"active","config_version":2,"config":{"data_plane_url":"https://dp.example.com","sink":"file","max_object_size_bytes":100,"spool_max_bytes":1000,"batch_size":5,"poll_interval_sec":1,"retry_attempts":2,"retry_backoff_sec":1,"drain_timeout_sec":30,"control_plane_timeout_sec":5,"data_plane_timeout_sec":10,"http_sink_timeout_sec":10,"refresh_after_sec":60}},"consumer_alias":"warehouse","destination_alias":"main","feed_alias":"orders","config_version":2,"refresh_after_sec":60,"config":{"data_plane_url":"https://dp.example.com","sink":"file","max_object_size_bytes":100,"spool_max_bytes":1000,"batch_size":5,"poll_interval_sec":1,"retry_attempts":2,"retry_backoff_sec":1,"drain_timeout_sec":30,"control_plane_timeout_sec":5,"data_plane_timeout_sec":10,"http_sink_timeout_sec":10,"refresh_after_sec":60}}`))
+			_, _ = writer.Write([]byte(`{"installation_id":"11111111-1111-4111-8111-111111111111","protocol_version":2,"node":{"id":7,"consumer_alias":"warehouse","destination_alias":"main","feed_alias":"orders","alias":"node-a","status":"active","config_version":2,"config":{"data_plane_url":"https://dp.example.com","sink":"file","max_object_size_bytes":100,"spool_max_bytes":1000,"batch_size":5,"poll_interval_sec":1,"retry_attempts":2,"retry_backoff_sec":1,"drain_timeout_sec":30,"control_plane_timeout_sec":5,"data_plane_timeout_sec":10,"http_sink_timeout_sec":10,"refresh_after_sec":60}},"consumer_alias":"warehouse","destination_alias":"main","feed_alias":"orders","config_version":2,"refresh_after_sec":60,"config":{"data_plane_url":"https://dp.example.com","sink":"file","max_object_size_bytes":100,"spool_max_bytes":1000,"batch_size":5,"poll_interval_sec":1,"retry_attempts":2,"retry_backoff_sec":1,"drain_timeout_sec":30,"control_plane_timeout_sec":5,"data_plane_timeout_sec":10,"http_sink_timeout_sec":10,"refresh_after_sec":60}}`))
 		default:
 			http.NotFound(writer, request)
 		}
@@ -188,7 +198,7 @@ func TestClientMapsRetryAfterAndReasonCode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = cp.Claim(context.Background(), 10, "warehouse-main")
+	_, err = cp.Claim(context.Background(), testInstallation, 10, "warehouse-main")
 	apiErr, ok := err.(APIError)
 	if !ok {
 		t.Fatalf("expected APIError, got %T %v", err, err)
@@ -212,7 +222,7 @@ func TestDataPlaneSendsClaimTokenOnGrantBatchAndGrantHeadersOnStream(t *testing.
 			}
 			grantBody = requestBody(t, request)
 			writer.Header().Set("Content-Type", "application/json")
-			_, _ = writer.Write([]byte(`{"grants":[{"delivery_id":10,"grant":{"url":"` + serverURL(request) + `/object","headers":{"authorization":"Bearer ticket"},"expires_at":"2026-06-02T00:00:00Z","size_bytes":2,"sha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a","suggested_filename":"orders.json"}}],"errors":[]}`))
+			_, _ = writer.Write([]byte(`{"installation_id":"11111111-1111-4111-8111-111111111111","protocol_version":2,"grants":[{"delivery_id":10,"grant":{"installation_id":"11111111-1111-4111-8111-111111111111","protocol_version":2,"url":"` + serverURL(request) + `/object","headers":{"authorization":"Bearer ticket"},"expires_at":"2026-06-02T00:00:00Z","size_bytes":2,"sha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a","suggested_filename":"orders.json"}}],"errors":[]}`))
 		case "/object":
 			streamAuthorization = request.Header.Get("Authorization")
 			_, _ = writer.Write([]byte("{}"))
@@ -227,6 +237,7 @@ func TestDataPlaneSendsClaimTokenOnGrantBatchAndGrantHeadersOnStream(t *testing.
 	}
 	grants, err := dp.DownloadGrantsBatch(
 		context.Background(),
+		testInstallation,
 		"warehouse-main",
 		[]api.DownloadGrantBatchItemRequest{{DeliveryID: 10, ClaimToken: "claim-token"}},
 	)
@@ -258,14 +269,14 @@ func TestDataPlaneReadinessUsesReadyEndpoint(t *testing.T) {
 	var path string
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		path = request.URL.Path
-		_, _ = writer.Write([]byte(`{"status":"ready"}`))
+		_, _ = writer.Write([]byte(`{"installation_id":"11111111-1111-4111-8111-111111111111","protocol_version":2,"status":"ready"}`))
 	}))
 	t.Cleanup(server.Close)
 	dp, err := NewDataPlane(server.URL, "consumer-token", time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := dp.Readiness(context.Background()); err != nil {
+	if _, err := dp.Readiness(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if path != "/ready" {
