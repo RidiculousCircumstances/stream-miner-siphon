@@ -177,3 +177,29 @@ func readerFor(payload []byte) func(context.Context, api.DownloadGrant) (io.Read
 		return io.NopCloser(bytes.NewReader(payload)), nil
 	}
 }
+
+func TestCleanupFailureRetainsCapacity(t *testing.T) {
+	root := t.TempDir()
+	spooler, err := New(root, 1024, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "occupied")
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(path, "child"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spooler.payloadBytes = info.Size()
+	if err := spooler.Cleanup(&Payload{Path: path}); err == nil {
+		t.Fatal("expected unlink failure")
+	}
+	if spooler.payloadBytes != info.Size() {
+		t.Fatal("failed cleanup released capacity")
+	}
+}

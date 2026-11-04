@@ -734,3 +734,23 @@ func (f *fakeCP) Readiness(_ context.Context, feed, destination string) (api.Con
 	}
 	return api.ConsumerReadiness{SourceIdentity: source, Status: "ready", ConsumerAlias: "consumer", FeedAlias: feed, DestinationAlias: destination, SubscriptionActive: true}, nil
 }
+
+func TestSequentialDeliveriesReleaseSpoolCapacity(t *testing.T) {
+	payload := []byte("payload")
+	cp := &fakeCP{}
+	dp := &fakeDP{payload: payload}
+	writer := &recordingSink{}
+	consumer := newTestNodeWithSpool(t, cp, dp, writer, 1024, int64(len(payload)))
+	for id := 1; id <= 5; id++ {
+		envelope := testEnvelope(id)
+		cp.claimBatch = api.ClaimBatchResponse{Claims: []api.ClaimedDelivery{{Envelope: &envelope, ClaimToken: "claim"}}}
+		cp.ackBatch = api.AckBatchResponse{Deliveries: []api.Delivery{envelope.Delivery}}
+		dp.grantBatch = api.DownloadGrantBatchResponse{Grants: []api.DownloadGrantBatchItem{{DeliveryID: id, Grant: testGrant(payload)}}}
+		if _, err := consumer.RunOnce(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if writer.writeCount != 5 {
+		t.Fatalf("spool blocked completed deliveries: %d", writer.writeCount)
+	}
+}

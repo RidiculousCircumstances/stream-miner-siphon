@@ -284,8 +284,6 @@ func (n *Node) processClaim(ctx context.Context, source api.InstallationID, clai
 	if envelope.DestinationAlias != n.cfg.DestinationAlias {
 		return n.recoverableClaimFailure(deliveryID, "processing", fmt.Errorf("export delivery route does not match consumer destination"))
 	}
-	var payload *spool.Payload
-	defer n.spool.Cleanup(payload)
 
 	n.logOperation("grant", "success", "", deliveryID)
 	downloaded, err := retry(ctx, n.cfg.RetryAttempts, n.cfg.RetryBackoff, func() (spool.Payload, error) {
@@ -301,7 +299,11 @@ func (n *Node) processClaim(ctx context.Context, source api.InstallationID, clai
 		}
 		return n.recoverableClaimFailure(deliveryID, "download", err)
 	}
-	payload = &downloaded
+	defer func() {
+		if err := n.spool.Cleanup(&downloaded); err != nil {
+			n.logger.Error("export payload cleanup failed")
+		}
+	}()
 	n.logOperation("download", "success", "", deliveryID)
 
 	if err := n.journal.EnsureWritable(); err != nil {

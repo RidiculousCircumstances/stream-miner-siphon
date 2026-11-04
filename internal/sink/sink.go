@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"unicode"
 
 	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/api"
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/durablefs"
 	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/idempotency"
 	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/spool"
 )
@@ -80,7 +82,9 @@ func (s *File) Write(ctx context.Context, envelope api.DeliveryEnvelope, grant a
 		if err := os.Chmod(target, 0o600); err != nil {
 			return "", err
 		}
-		return target, nil
+		return syncFilePublication(target)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
 	}
 	tmp := filepath.Join(filepath.Dir(target), "."+filepath.Base(target)+".tmp")
 	if err := copyFile(tmp, payload.Path); err != nil {
@@ -94,7 +98,7 @@ func (s *File) Write(ctx context.Context, envelope api.DeliveryEnvelope, grant a
 	if err := os.Chmod(target, 0o600); err != nil {
 		return "", err
 	}
-	return target, nil
+	return syncFilePublication(target)
 }
 
 func (s *File) Close() error { return nil }
@@ -188,6 +192,9 @@ func copyFile(target string, source string) error {
 		return err
 	}
 	_, copyErr := io.Copy(output, input)
+	if copyErr == nil {
+		copyErr = output.Sync()
+	}
 	closeErr := output.Close()
 	if copyErr != nil {
 		return copyErr
@@ -206,4 +213,14 @@ func fileSHA256(path string) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(digest.Sum(nil)), nil
+}
+
+func syncFilePublication(target string) (string, error) {
+	if err := durablefs.File(target); err != nil {
+		return "", err
+	}
+	if err := durablefs.Directories(filepath.Dir(target)); err != nil {
+		return "", err
+	}
+	return target, nil
 }

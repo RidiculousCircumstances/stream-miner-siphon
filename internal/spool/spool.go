@@ -175,21 +175,27 @@ func (s *Spool) Download(
 	return Payload{Path: finalPath, SizeBytes: size, SHA256: sum}, nil
 }
 
-func (s *Spool) Cleanup(payload *Payload) {
+func (s *Spool) Cleanup(payload *Payload) error {
 	if payload == nil || payload.Path == "" {
-		return
+		return nil
 	}
-	size := int64(0)
-	if stat, err := os.Stat(payload.Path); err == nil {
-		size = stat.Size()
-	}
-	_ = os.Remove(payload.Path)
 	s.mu.Lock()
-	s.payloadBytes -= size
-	if s.payloadBytes < 0 {
-		s.payloadBytes = 0
+	defer s.mu.Unlock()
+	info, err := os.Stat(payload.Path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
 	}
-	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(payload.Path); err != nil {
+		return err
+	}
+	s.payloadBytes -= info.Size()
+	if s.payloadBytes < 0 {
+		return fmt.Errorf("export spool accounting became negative")
+	}
+	return nil
 }
 
 func (s *Spool) ensureCapacity(expectedSize int64) error {
