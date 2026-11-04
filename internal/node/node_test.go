@@ -566,7 +566,7 @@ func testEnvelope(deliveryID int) api.DeliveryEnvelope {
 }
 
 func testGrant(payload []byte) api.DownloadGrant {
-	return api.DownloadGrant{SourceIdentity: testSource,
+	return api.DownloadGrant{Format: api.FormatRaw, SourceIdentity: testSource,
 		URL:               "https://dp.example.com/object",
 		Headers:           map[string]string{},
 		SizeBytes:         int64(len(payload)),

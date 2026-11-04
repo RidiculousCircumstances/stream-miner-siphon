@@ -222,7 +222,7 @@ func TestDataPlaneSendsClaimTokenOnGrantBatchAndGrantHeadersOnStream(t *testing.
 			}
 			grantBody = requestBody(t, request)
 			writer.Header().Set("Content-Type", "application/json")
-			_, _ = writer.Write([]byte(`{"installation_id":"11111111-1111-4111-8111-111111111111","protocol_version":2,"grants":[{"delivery_id":10,"grant":{"installation_id":"11111111-1111-4111-8111-111111111111","protocol_version":2,"url":"` + serverURL(request) + `/object","headers":{"authorization":"Bearer ticket"},"expires_at":"2026-06-02T00:00:00Z","size_bytes":2,"sha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a","suggested_filename":"orders.json"}}],"errors":[]}`))
+			_, _ = writer.Write([]byte(`{"installation_id":"11111111-1111-4111-8111-111111111111","protocol_version":2,"grants":[{"delivery_id":10,"grant":{"installation_id":"11111111-1111-4111-8111-111111111111","protocol_version":2,"url":"` + serverURL(request) + `/object","headers":{"authorization":"Bearer ticket"},"expires_at":"2026-06-02T00:00:00Z","size_bytes":2,"sha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a","format": "raw", "suggested_filename":"orders.json"}}],"errors":[]}`))
 		case "/object":
 			streamAuthorization = request.Header.Get("Authorization")
 			_, _ = writer.Write([]byte("{}"))

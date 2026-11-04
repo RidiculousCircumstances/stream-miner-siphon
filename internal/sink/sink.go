@@ -29,7 +29,6 @@ type Error struct {
 func (e Error) Error() string { return e.Message }
 
 type Sink interface {
-	Write(ctx context.Context, envelope api.DeliveryEnvelope, grant api.DownloadGrant, payload spool.Payload) (string, error)
 	Close() error
 }
 
@@ -134,6 +133,7 @@ func (s *HTTP) Write(ctx context.Context, envelope api.DeliveryEnvelope, grant a
 	request.Header.Set(api.InstallationHeader, string(envelope.InstallationID))
 	request.Header.Set("x-stream-miner-delivery-id", strconv.Itoa(envelope.Delivery.ID))
 	request.Header.Set("x-stream-miner-dataset-name", envelope.DatasetName)
+	request.Header.Set("x-stream-miner-dataset-format", string(grant.Format))
 	request.Header.Set("x-stream-miner-destination", envelope.DestinationAlias)
 	request.Header.Set("x-stream-miner-feed", envelope.FeedAlias)
 	request.Header.Set("x-stream-miner-idempotency-key", idempotency.Key(envelope))

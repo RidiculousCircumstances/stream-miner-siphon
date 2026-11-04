@@ -1,6 +1,7 @@
 package sink
 
 import (
+	"archive/tar"
 	"context"
 	"os"
 	"os/exec"
@@ -53,6 +54,15 @@ func testFileSinkSyncFailureChild(t *testing.T, mode string) {
 			t.Fatal(err)
 		}
 	}
+	denyFileSync(t)
+	target, err := writer.Write(context.Background(), envelope(), grantFor(data), payload)
+	if err == nil || target != "" {
+		t.Fatalf("sync failure reported success: %q %v", target, err)
+	}
+}
+
+func denyFileSync(t *testing.T) {
+	t.Helper()
 	// Restrict only this disposable child thread. Real fsync syscalls fail with EIO.
 	filters := []unix.SockFilter{
 		{Code: unix.BPF_LD | unix.BPF_W | unix.BPF_ABS, K: 0},
@@ -69,8 +79,38 @@ func testFileSinkSyncFailureChild(t *testing.T, mode string) {
 	if errno != 0 {
 		t.Fatal(errno)
 	}
-	target, err := writer.Write(context.Background(), envelope(), grantFor(data), payload)
-	if err == nil || target != "" {
-		t.Fatalf("sync failure reported success: %q %v", target, err)
+}
+
+func TestDirectorySinkSyncFailure(t *testing.T) {
+	if mode := os.Getenv(syncFailureChildEnv); mode != "" {
+		runtime.LockOSThread()
+		writer, err := NewDirectory(filepath.Join(t.TempDir(), "output"), 1<<20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data := directoryTar(t, tarEntry{header: tar.Header{Name: "file", Typeflag: tar.TypeReg}, data: "payload"})
+		if mode == "existing" {
+			if _, err := writer.WriteStream(context.Background(), envelope(), directoryGrant(data), openDirectoryBytes(data)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		denyFileSync(t)
+		target, err := writer.WriteStream(context.Background(), envelope(), directoryGrant(data), openDirectoryBytes(data))
+		if err == nil || target != "" {
+			t.Fatalf("directory fsync failure reported success: %q %v", target, err)
+		}
+		return
+	}
+	for _, mode := range []string{"new", "existing"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			command := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestDirectorySinkSyncFailure$")
+			command.Env = append(os.Environ(), syncFailureChildEnv+"="+mode)
+			output, err := command.CombinedOutput()
+			if err != nil {
+				t.Fatalf("directory fsync failure probe: %v\n%s", err, output)
+			}
+		})
 	}
 }

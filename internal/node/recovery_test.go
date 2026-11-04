@@ -19,13 +19,13 @@ import (
 )
 
 type interruptAfterWrite struct {
-	sink.Sink
+	sink.Spooled
 	journal *pendingack.Journal
 	calls   int
 }
 
 func (s *interruptAfterWrite) Write(ctx context.Context, envelope api.DeliveryEnvelope, grant api.DownloadGrant, payload spool.Payload) (string, error) {
-	ref, err := s.Sink.Write(ctx, envelope, grant, payload)
+	ref, err := s.Spooled.Write(ctx, envelope, grant, payload)
 	s.calls++
 	if err == nil && s.calls == 1 {
 		if closeErr := s.journal.Close(); closeErr != nil {
@@ -42,7 +42,7 @@ func TestRecoveryAfterAcceptedWriteWithRealIdempotentSinks(t *testing.T) {
 			envelope := testEnvelope(1)
 			cp := &fakeCP{claimBatch: api.ClaimBatchResponse{Claims: []api.ClaimedDelivery{{Envelope: &envelope, ClaimToken: "first"}}}, ackBatch: api.AckBatchResponse{Deliveries: []api.Delivery{envelope.Delivery}}}
 			dp := &fakeDP{grantBatch: api.DownloadGrantBatchResponse{Grants: []api.DownloadGrantBatchItem{{DeliveryID: 1, Grant: testGrant(payload)}}}, payload: payload}
-			var writer sink.Sink
+			var writer sink.Spooled
 			var err error
 			var verify func()
 			if kind == "file" {
@@ -104,7 +104,7 @@ func TestRecoveryAfterAcceptedWriteWithRealIdempotentSinks(t *testing.T) {
 					}
 				}
 			}
-			interrupted := &interruptAfterWrite{Sink: writer}
+			interrupted := &interruptAfterWrite{Spooled: writer}
 			consumer := newTestNode(t, cp, dp, interrupted)
 			interrupted.journal = consumer.journal
 			result, err := consumer.RunOnce(context.Background())

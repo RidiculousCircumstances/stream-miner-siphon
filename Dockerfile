@@ -17,6 +17,7 @@ FROM alpine:3.20
 RUN apk add --no-cache ca-certificates \
     && addgroup -S streamminer \
     && mkdir -p /var/lib/stream-miner/siphon/spool /var/lib/stream-miner/siphon/output \
+    && chmod 700 /var/lib/stream-miner/siphon/spool /var/lib/stream-miner/siphon/output \
     && adduser -S -G streamminer -h /var/lib/stream-miner/siphon streamminer \
     && chown -R streamminer:streamminer /var/lib/stream-miner/siphon
 

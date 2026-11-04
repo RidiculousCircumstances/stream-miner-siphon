@@ -27,7 +27,7 @@ func Check(ctx context.Context, cfg config.Config, cp ControlPlane, dp DataPlane
 	pendingAckCount := 0
 	pendingSinkAttemptCount := 0
 	checks["pending_ack_journal"], pendingAckCount, pendingSinkAttemptCount = pendingAckJournalCheck(cfg.SpoolDir)
-	if cfg.Sink == config.SinkFile {
+	if cfg.Sink == config.SinkFile || cfg.Sink == config.SinkDirectory {
 		checks["file_sink"] = directoryCheck(cfg.FileDir)
 	} else if cfg.Sink == config.SinkHTTP {
 		checks["http_sink"] = httpSinkCheck(cfg.HTTPSinkURL)

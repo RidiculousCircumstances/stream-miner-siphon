@@ -483,6 +483,8 @@ func buildDependencies(cfg config.Config) (
 
 func buildSink(cfg config.Config) (sink.Sink, error) {
 	switch cfg.Sink {
+	case config.SinkDirectory:
+		return sink.NewDirectory(cfg.FileDir, cfg.MaxObjectSizeBytes)
 	case config.SinkFile:
 		return sink.NewFile(cfg.FileDir)
 	case config.SinkHTTP:

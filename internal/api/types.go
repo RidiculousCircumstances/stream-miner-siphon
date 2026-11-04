@@ -147,6 +147,13 @@ type ConsumerReadiness struct {
 	SubscriptionActive bool   `json:"subscription_active"`
 }
 
+type DatasetFormat string
+
+const (
+	FormatRaw            DatasetFormat = "raw"
+	FormatDirectoryTarV1 DatasetFormat = "directory_tar_v1"
+)
+
 type DownloadGrant struct {
 	SourceIdentity
 	URL               string            `json:"url"`
@@ -155,6 +162,7 @@ type DownloadGrant struct {
 	ContentType       *string           `json:"content_type"`
 	SizeBytes         int64             `json:"size_bytes"`
 	SHA256            string            `json:"sha256"`
+	Format            DatasetFormat     `json:"format"`
 	SuggestedFilename string            `json:"suggested_filename"`
 }
 
@@ -175,4 +183,11 @@ type DownloadGrantBatchItem struct {
 type DownloadGrantBatchResponse struct {
 	Grants []DownloadGrantBatchItem `json:"grants"`
 	Errors []BatchItemError         `json:"errors"`
+}
+
+func (format DatasetFormat) Validate() error {
+	if format != FormatRaw && format != FormatDirectoryTarV1 {
+		return ProtocolError{Message: "download grant has an unsupported Dataset format"}
+	}
+	return nil
 }

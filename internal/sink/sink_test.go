@@ -167,7 +167,7 @@ func TestHTTPSinkSendsStableIdempotencyHeaders(t *testing.T) {
 
 func grantFor(payload []byte) api.DownloadGrant {
 	digest := sha256.Sum256(payload)
-	return api.DownloadGrant{SourceIdentity: testSource,
+	return api.DownloadGrant{Format: api.FormatRaw, SourceIdentity: testSource,
 		SizeBytes:         int64(len(payload)),
 		SHA256:            hex.EncodeToString(digest[:]),
 		SuggestedFilename: "dataset.json",

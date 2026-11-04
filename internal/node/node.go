@@ -285,27 +285,10 @@ func (n *Node) processClaim(ctx context.Context, source api.InstallationID, clai
 		return n.recoverableClaimFailure(deliveryID, "processing", fmt.Errorf("export delivery route does not match consumer destination"))
 	}
 
-	n.logOperation("grant", "success", "", deliveryID)
-	downloaded, err := retry(ctx, n.cfg.RetryAttempts, n.cfg.RetryBackoff, func() (spool.Payload, error) {
-		return n.spool.Download(ctx, deliveryID, grant, n.dp.OpenGrant)
-	}, func(err error) {
-		n.logOperation("download", "error", failureReason(err), deliveryID)
-	})
-	if err != nil {
-		if isPayloadValidation(err) {
-			n.logger.Error("export delivery payload validation failed", "delivery_id", deliveryID, "error", err)
-			n.rejectOwned(ctx, source, deliveryID, claim.ClaimToken, err)
-			return claimResult{progressed: true}
-		}
-		return n.recoverableClaimFailure(deliveryID, "download", err)
+	if err := grant.Format.Validate(); err != nil {
+		return n.recoverableClaimFailure(deliveryID, "grant", err)
 	}
-	defer func() {
-		if err := n.spool.Cleanup(&downloaded); err != nil {
-			n.logger.Error("export payload cleanup failed")
-		}
-	}()
-	n.logOperation("download", "success", "", deliveryID)
-
+	n.logOperation("grant", "success", "", deliveryID)
 	if err := n.journal.EnsureWritable(); err != nil {
 		return n.recoverableClaimFailure(deliveryID, "ack", err)
 	}
@@ -322,15 +305,10 @@ func (n *Node) processClaim(ctx context.Context, source api.InstallationID, clai
 		nil,
 		claim.ClaimToken,
 	)
-	if err := n.journal.BeginSinkAttempt(pendingRecord); err != nil {
-		return n.recoverableClaimFailure(deliveryID, "sink_write", err)
-	}
-	externalRef, err := n.retryString(ctx, "sink_write", func() (string, error) {
-		return n.sink.Write(ctx, *envelope, grant, downloaded)
-	})
+	externalRef, err := n.writeDelivery(ctx, *envelope, grant, func() error { return n.journal.BeginSinkAttempt(pendingRecord) })
 	if err != nil {
 		var sinkErr sink.Error
-		if errors.As(err, &sinkErr) && !sinkErr.Retryable {
+		if (errors.As(err, &sinkErr) && !sinkErr.Retryable) || isPayloadValidation(err) {
 			if deleteErr := n.journal.DeleteSinkAttempt(source, deliveryID); deleteErr != nil {
 				return n.recoverableClaimFailure(deliveryID, "ack", deleteErr)
 			}

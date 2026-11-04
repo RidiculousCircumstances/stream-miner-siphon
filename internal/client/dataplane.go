@@ -92,6 +92,9 @@ func (c *DataPlane) DownloadGrantsBatch(
 		return output, err
 	}
 	for _, item := range output.Grants {
+		if err := item.Grant.Format.Validate(); err != nil {
+			return output, err
+		}
 		if err := item.Grant.SourceIdentity.Require(installationID); err != nil {
 			return output, err
 		}
@@ -100,6 +103,9 @@ func (c *DataPlane) DownloadGrantsBatch(
 }
 
 func (c *DataPlane) OpenGrant(ctx context.Context, grant api.DownloadGrant) (io.ReadCloser, error) {
+	if err := grant.Format.Validate(); err != nil {
+		return nil, err
+	}
 	if err := grant.SourceIdentity.Validate(); err != nil {
 		return nil, err
 	}

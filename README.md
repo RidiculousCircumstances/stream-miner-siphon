@@ -4,8 +4,9 @@ Standalone Go consumer node for Stream Miner export delivery.
 
 The node consumes one configured `feed_alias` and one `destination_alias`.
 It polls Control Plane, claims deliveries, obtains Export Data Plane grants,
-downloads payloads to a bounded local spool, validates size and SHA-256, writes
-to a sink, and acknowledges Control Plane.
+delivers payloads to a file, HTTP endpoint or complete directory, and acknowledges
+Control Plane after verified sink acceptance. File/HTTP use bounded verified
+spooling; directory delivery extracts the signed stream without a TAR spool.
 
 The node is intentionally separate from the Stream Miner platform repository.
 It does not import platform Python code and communicates only through the public
@@ -203,13 +204,52 @@ receiver restarts and remain valid throughout the delivery's retry lifetime.
 This is a required integration contract, not functionality provided by a header
 alone. A non-idempotent HTTP endpoint is not a supported sink.
 
+## Directory delivery
+
+Use an updated platform and select `directory` in the node's Runtime policy.
+The Feed must deliver the original Dataset produced by SDK `publish_directory` /
+`publishDirectory` / `PublishDirectory`. Grants carry explicit `directory_tar_v1`
+format; a raw file Dataset is rejected by this mode. File/HTTP modes keep the
+original bytes and can deliver a TAR as a file.
+
+Set the node-local output root:
+
+```bash
+SIPHON_FILE_DIR=/srv/results/collected
+```
+
+A Dataset named `bundle` arrives at
+`/srv/results/collected/<installation_id>/<feed>/<delivery_id>-bundle/`.
+The output root must be private and owned by the Siphon user. Staging uses its
+private sibling `/srv/results/.collected.siphon-stage` on the same filesystem;
+mount the common parent when using a separate disk or container volume.
+Only the `collected` tree should be watched by the consumer.
+
+The node extracts files as bytes arrive, verifies the full TAR size/checksum,
+syncs files/directories and atomically renames the completed tree into place
+before ACK. It accepts regular files and directories, up to 10,000 entries,
+64 path components, 4,096 UTF-8 bytes per path, a 16 MiB manifest budget and the
+configured object-size bound. Links, devices, duplicate/unsafe paths, unsupported
+PAX metadata and concatenated archives are rejected. A partial download restarts
+from byte zero. No full TAR spool is created.
+
+A private staging-directory lock permits one owner and protects interrupted
+extraction cleanup. Startup and the next write remove interrupted staging under
+that lock. Completed output is never cleaned by Siphon. Exact retry compares the
+complete existing tree and repeats durability checks; changed output is rejected
+without overwriting it. Lost ACK uses the existing pending-ACK journal.
+
+Directory mode supports Linux and macOS. Windows experimental builds retain
+file/HTTP modes.
+
 ## Local Safety Model
 
 - Linux/systemd installs run as the dedicated `stream-miner-siphon` user.
   The env file is group-readable only for that service account, and local
   state, spool, output files, and pending-ack SQLite files are private by
   default.
-- Payloads are streamed to a local spool and validated before sink handoff.
+- File/HTTP payloads are streamed to a local spool and validated before sink handoff.
+  Directory payloads use bounded streaming extraction in the private sibling area.
 - `pending-ack.sqlite3` stores a sink-attempt fence before sink handoff and
   converts it to a pending-ack row after sink acceptance.
 - Each iteration authenticates the source before flushing pending ACKs or claiming work.
@@ -235,7 +275,7 @@ alone. A non-idempotent HTTP endpoint is not a supported sink.
 
 ## Source identity and configured-platform recovery
 
-Siphon requires Export consumer protocol2. It discovers `installation_id` through
+Siphon requires Export consumer protocol2, including the explicit Dataset `format` in download grants. It discovers `installation_id` through
 its existing consumer credential and passes `X-Stream-Miner-Installation-ID` on
 subsequent delivery, grant and node requests. Control Plane and Data Plane must
 belong to the same installation. Missing identities and unsupported versions

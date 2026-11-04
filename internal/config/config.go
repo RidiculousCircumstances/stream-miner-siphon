@@ -14,8 +14,9 @@ import (
 )
 
 const (
-	SinkFile = "file"
-	SinkHTTP = "http"
+	SinkFile      = "file"
+	SinkHTTP      = "http"
+	SinkDirectory = "directory"
 
 	DefaultMaxObjectSizeBytes = int64(1024 * 1024 * 1024)
 	DefaultSpoolMaxBytes      = int64(10 * 1024 * 1024 * 1024)
@@ -313,12 +314,12 @@ func (c Config) validateRuntime(errs *[]error) {
 	requiredText(errs, "destination_alias", c.DestinationAlias)
 	requiredText(errs, "spool_dir", c.SpoolDir)
 	switch c.Sink {
-	case SinkFile:
+	case SinkFile, SinkDirectory:
 		requiredText(errs, "file_dir", c.FileDir)
 	case SinkHTTP:
 		requiredURL(errs, "http_sink_url", c.HTTPSinkURL)
 	default:
-		*errs = append(*errs, fmt.Errorf("sink must be %q or %q", SinkFile, SinkHTTP))
+		*errs = append(*errs, fmt.Errorf("sink must be %q, %q or %q", SinkFile, SinkHTTP, SinkDirectory))
 	}
 	positiveInt64(errs, "max_object_size_bytes", c.MaxObjectSizeBytes)
 	positiveInt64(errs, "spool_max_bytes", c.SpoolMaxBytes)
