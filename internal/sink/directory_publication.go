@@ -129,12 +129,22 @@ func (s *Directory) publishDirectory(attempt string, parent int, name, target st
 		return "", err
 	}
 	defer unix.Close(fd)
-	err = renameDirectoryNoReplace(fd, publicationPayload, parent, name)
-	if errors.Is(err, unix.EEXIST) {
-		return "", invalidDirectory("directory target already exists without a completed publication")
-	}
+	var payload unix.Stat_t
+	err = unix.Fstatat(fd, publicationPayload, &payload, unix.AT_SYMLINK_NOFOLLOW)
 	if err != nil && !errors.Is(err, unix.ENOENT) {
 		return "", err
+	}
+	if err == nil {
+		if payload.Mode&unix.S_IFMT != unix.S_IFDIR {
+			return "", invalidDirectory("prepared publication payload is not a directory")
+		}
+		err = renameDirectoryNoReplace(fd, publicationPayload, parent, name)
+		if errors.Is(err, unix.EEXIST) {
+			return "", invalidDirectory("directory target already exists without a completed publication")
+		}
+		if err != nil {
+			return "", err
+		}
 	}
 	// A durable intent precedes rename. Only that rename removes the private
 	// payload; the consumer is free to change or remove the published tree.

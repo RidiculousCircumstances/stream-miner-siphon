@@ -125,3 +125,34 @@ func TestDirectoryWritersOverlapAndCloseWaits(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestDirectoryRetriesIfConsumerRemovesEmptySourceParentDuringDownload(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "watched")
+	writer, err := NewDirectory(root, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	content := directoryTar(t, tarEntry{header: tar.Header{Name: "file", Typeflag: tar.TypeReg}, data: "original"})
+	grant := directoryGrant(content)
+	_, err = writer.WriteStream(context.Background(), envelope(), grant, func(ctx context.Context, grant api.DownloadGrant) (io.ReadCloser, error) {
+		if err := os.RemoveAll(filepath.Join(root, string(testInstallation), "orders", noSourceDirectory)); err != nil {
+			t.Fatal(err)
+		}
+		return openDirectoryBytes(content)(ctx, grant)
+	})
+	if err == nil {
+		t.Fatal("disappeared destination was mistaken for completed publication")
+	}
+	target, err := writer.WriteStream(context.Background(), envelope(), grant, func(context.Context, api.DownloadGrant) (io.ReadCloser, error) {
+		t.Error("verified private payload was downloaded again")
+		return nil, errors.New("unexpected download")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(filepath.Join(target, "file"))
+	if err != nil || string(body) != "original" {
+		t.Fatal("prepared payload was lost after destination removal")
+	}
+}
