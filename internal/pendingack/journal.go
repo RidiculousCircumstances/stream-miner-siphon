@@ -57,6 +57,7 @@ func Open(path string) (*Journal, error) {
 	if err != nil {
 		return nil, err
 	}
+	db.SetMaxOpenConns(1)
 	journal := &Journal{db: db, path: path}
 	if err := journal.ensureSchema(); err != nil {
 		_ = db.Close()
@@ -377,6 +378,9 @@ func NewRecord(
 }
 
 func (j *Journal) ensureSchema() error {
+	if _, err := j.db.Exec(`PRAGMA busy_timeout=5000`); err != nil {
+		return err
+	}
 	if _, err := j.db.Exec(`PRAGMA journal_mode=WAL`); err != nil {
 		return err
 	}

@@ -10,9 +10,52 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/api"
 )
+
+func TestConcurrentDownloadsReserveCapacityUntilFailureOrCleanup(t *testing.T) {
+	body := []byte("payload")
+	grant := grantFor(body)
+	s, err := New(t.TempDir(), 1024, int64(len(body)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entered := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	failed := make(chan error, 1)
+	go func() {
+		_, err := s.Download(ctx, 1, grant, func(ctx context.Context, _ api.DownloadGrant) (io.ReadCloser, error) {
+			close(entered)
+			<-ctx.Done()
+			return nil, ctx.Err()
+		})
+		failed <- err
+	}()
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("download not started")
+	}
+	if _, err := s.Download(context.Background(), 2, grant, readerFor(body)); err == nil {
+		t.Fatal("in-progress reservation was ignored")
+	}
+	cancel()
+	if err := <-failed; !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	payload, err := s.Download(context.Background(), 2, grant, readerFor(body))
+	if err != nil {
+		t.Fatalf("failed download leaked reservation: %v", err)
+	}
+	if err := s.Cleanup(&payload); err != nil {
+		t.Fatal(err)
+	}
+	if s.payloadBytes != 0 || s.reservedBytes != 0 {
+		t.Fatal("spool accounting leaked")
+	}
+}
 
 func TestDownloadValidatesAndCleansPayload(t *testing.T) {
 	payload := []byte("payload")

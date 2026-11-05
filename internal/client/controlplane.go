@@ -103,6 +103,10 @@ func (c *ControlPlane) ClaimBatch(ctx context.Context, installationID api.Instal
 	}
 	err := c.request(ctx, http.MethodPost, installationID, "/exports/consumer/deliveries/claim-batch", nil, input, &output)
 	if err == nil {
+		if len(output.Claims) > limit {
+			return output, api.ProtocolError{Message: "claim response exceeds requested free slots"}
+		}
+		seen := make(map[int]bool, len(output.Claims))
 		for _, claim := range output.Claims {
 			if claim.Envelope == nil {
 				return output, api.ProtocolError{Message: "claim response has no delivery envelope"}
@@ -110,6 +114,11 @@ func (c *ControlPlane) ClaimBatch(ctx context.Context, installationID api.Instal
 			if err := claim.Envelope.SourceIdentity.Require(installationID); err != nil {
 				return output, err
 			}
+			id := claim.Envelope.Delivery.ID
+			if id <= 0 || seen[id] {
+				return output, api.ProtocolError{Message: "claim response contains an invalid or duplicate delivery ID"}
+			}
+			seen[id] = true
 		}
 	}
 	return output, err

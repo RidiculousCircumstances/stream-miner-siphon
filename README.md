@@ -219,7 +219,14 @@ SIPHON_FILE_DIR=/srv/results/collected
 ```
 
 A Dataset named `bundle` arrives at
-`/srv/results/collected/<installation_id>/<feed>/<delivery_id>-bundle/`.
+`/srv/results/collected/<installation_id>/<feed>/source-catalog-daily/<delivery_id>-bundle/`
+for `source_key=catalog-daily`. Source keys are UTF-8 URL path escaped:
+`shop/eu` becomes `source-shop%2Feu`; `a+b` remains `source-a+b` (use path,
+not form decoding). Long escaped keys split into 180-byte chunks, the first
+prefixed `source-` and subsequent components `source-part-`. Concatenate their
+suffixes before URL decoding. A missing key uses `no-source`, distinct from a
+literal key named `no-source`. `internal/sink.DecodeSourcePath` implements
+canonical decoding. The delivery leaf identifies the pair installation/delivery.
 The output root must be private and owned by the Siphon user. Staging uses its
 private sibling `/srv/results/.collected.siphon-stage` on the same filesystem;
 mount the common parent when using a separate disk or container volume.
@@ -233,11 +240,36 @@ configured object-size bound. Links, devices, duplicate/unsafe paths, unsupporte
 PAX metadata and concatenated archives are rejected. A partial download restarts
 from byte zero. No full TAR spool is created.
 
-A private staging-directory lock permits one owner and protects interrupted
-extraction cleanup. Startup and the next write remove interrupted staging under
-that lock. Completed output is never cleaned by Siphon. Exact retry compares the
-complete existing tree and repeats durability checks; changed output is rejected
-without overwriting it. Lost ACK uses the existing pending-ACK journal.
+A private staging-directory lock permits one process to own the output root;
+its transfers use separate extraction trees concurrently. Startup removes
+interrupted unprepared extraction. A synced private intent precedes publication:
+recovery resumes the rename or recognizes its completed source removal without
+reading consumer-owned output. Consumers can immediately read, modify or remove
+a published directory. Siphon does not recreate a consumed directory when
+recovering ACK. Unrelated existing targets are refused. Private intent metadata
+is deleted once SQLite durably records acceptance, or after deterministic
+refusal; authenticated source switching removes other-installation private
+metadata while retaining all output. Lost ACK repeats only ACK.
+
+## Parallel downloads
+
+`download_concurrency` in YAML or `SIPHON_DOWNLOAD_CONCURRENCY` sets 1–32 transfer
+slots (default 4). Managed nodes expose the same field in Runtime policy.
+`batch_size` limits one claim request; only free slots are claimed. The platform
+rotates eligible sources in a shared feed/destination, oldest delivery within
+each source, skipping full subscription policies. A completed transfer ACKs
+independently and immediately frees a slot while slow transfers continue.
+
+File/HTTP payload sizes are reserved against total spool capacity before IO;
+directory mode streams to disk without a TAR spool, so provision disk space
+for the sum of active extracted results. Each archive still has its configured
+object-size limit. Concurrency increases simultaneous buffers, extraction trees
+and receiver load. Choose it using measured delivery latency and host IO.
+
+Shutdown stops admission, drains within `drain_timeout_sec`, cancels remaining
+IO and joins all workers before closing the journal and sink. Managed config
+refresh/heartbeat runs during downloads; a changed configuration drains the old
+pool before starting its replacement.
 
 Directory mode supports Linux and macOS. Windows experimental builds retain
 file/HTTP modes.

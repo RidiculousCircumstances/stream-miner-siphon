@@ -16,14 +16,16 @@ import (
 )
 
 // Directory owns a private sibling staging area, outside the watched output root.
-// Its inode lock serializes startup cleanup and delivery across processes.
+// Its inode lock grants one process ownership; writers use independent trees.
 type Directory struct {
 	root      string
 	stage     string
 	rootFD    int
 	stageFD   int
 	maxBytes  int64
-	mu        sync.Mutex
+	mu        sync.RWMutex
+	activeMu  sync.Mutex
+	active    map[string]bool
 	closeOnce sync.Once
 	closeErr  error
 }
@@ -55,7 +57,7 @@ func NewDirectory(root string, maxBytes int64) (*Directory, error) {
 		_ = unix.Close(rootFD)
 		return nil, err
 	}
-	s := &Directory{root: root, stage: stage, rootFD: rootFD, stageFD: stageFD, maxBytes: maxBytes}
+	s := &Directory{root: root, stage: stage, rootFD: rootFD, stageFD: stageFD, maxBytes: maxBytes, active: make(map[string]bool)}
 	if err := unix.Flock(stageFD, unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		_ = s.Close()
 		return nil, fmt.Errorf("directory sink staging is already owned: %w", err)
@@ -113,6 +115,11 @@ func (s *Directory) removeInterrupted() error {
 		if !strings.HasPrefix(entry.Name(), "delivery-") || !entry.IsDir() {
 			return fmt.Errorf("directory sink staging contains an unrecognized entry")
 		}
+		if _, err := readPublication(filepath.Join(s.stage, entry.Name())); err == nil {
+			continue
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
 		if err := os.RemoveAll(filepath.Join(s.stage, entry.Name())); err != nil {
 			return err
 		}
@@ -134,8 +141,8 @@ func (s *Directory) Close() error {
 }
 
 func (s *Directory) WriteStream(ctx context.Context, envelope api.DeliveryEnvelope, grant api.DownloadGrant, open OpenGrant) (externalRef string, resultErr error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	if s.rootFD < 0 {
 		return "", fmt.Errorf("directory sink is closed")
 	}
@@ -148,9 +155,6 @@ func (s *Directory) WriteStream(ctx context.Context, envelope api.DeliveryEnvelo
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	if err := s.removeInterrupted(); err != nil {
-		return "", err
-	}
 	if grant.Format != api.FormatDirectoryTarV1 {
 		return "", Error{Message: "directory sink requires directory_tar_v1 Dataset format", Retryable: false}
 	}
@@ -160,17 +164,47 @@ func (s *Directory) WriteStream(ctx context.Context, envelope api.DeliveryEnvelo
 	if !safeFilename(envelope.FeedAlias) || !safeFilename(grant.SuggestedFilename) || envelope.Delivery.ID <= 0 {
 		return "", Error{Message: "directory delivery path is invalid", Retryable: false}
 	}
-	parent, err := openDeliveryParent(s.rootFD, string(envelope.InstallationID), envelope.FeedAlias)
+	sourceParts, err := SourcePathSegments(envelope.SourceKey)
+	if err != nil {
+		return "", invalidDirectory(err.Error())
+	}
+	parentParts := append([]string{string(envelope.InstallationID), envelope.FeedAlias}, sourceParts...)
+	parent, err := openDeliveryParent(s.rootFD, parentParts...)
 	if err != nil {
 		return "", err
 	}
 	defer unix.Close(parent)
-	stage, err := os.MkdirTemp(s.stage, "delivery-")
+	name := fmt.Sprintf("%d-%s", envelope.Delivery.ID, grant.SuggestedFilename)
+	targetParts := append(parentParts, name)
+	target := filepath.Join(append([]string{s.root}, targetParts...)...)
+	attempt := s.attemptPath(envelope.InstallationID, envelope.Delivery.ID)
+	if !s.acquireAttempt(attempt) {
+		return "", fmt.Errorf("directory delivery is already being written")
+	}
+	defer s.releaseAttempt(attempt)
+	intent := publicationIntent{Target: target, SHA256: grant.SHA256, SizeBytes: grant.SizeBytes, Destination: envelope.DestinationAlias}
+	if previous, err := readPublication(attempt); err == nil {
+		if previous != intent {
+			return "", invalidDirectory("directory publication replay has different identity or content")
+		}
+		return s.publishDirectory(attempt, parent, name, target)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	if err := os.Mkdir(attempt, 0o700); err != nil {
+		return "", err
+	}
+	stage := filepath.Join(attempt, publicationPayload)
+	err = os.Mkdir(stage, 0o700)
 	if err != nil {
 		return "", err
 	}
+	prepared := false
 	defer func() {
-		if err := os.RemoveAll(stage); err != nil {
+		if prepared {
+			return
+		}
+		if err := os.RemoveAll(attempt); err != nil {
 			resultErr = errors.Join(resultErr, fmt.Errorf("remove directory staging: %w", err))
 			return
 		}
@@ -180,7 +214,7 @@ func (s *Directory) WriteStream(ctx context.Context, envelope api.DeliveryEnvelo
 	if err != nil {
 		return "", err
 	}
-	manifest, extractErr := extractDirectory(ctx, stream, stage, grant)
+	_, extractErr := extractDirectory(ctx, stream, stage, grant)
 	closeErr := stream.Close()
 	if err := errors.Join(extractErr, closeErr); err != nil {
 		return "", err
@@ -188,31 +222,22 @@ func (s *Directory) WriteStream(ctx context.Context, envelope api.DeliveryEnvelo
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	name := fmt.Sprintf("%d-%s", envelope.Delivery.ID, grant.SuggestedFilename)
-	target := filepath.Join(s.root, string(envelope.InstallationID), envelope.FeedAlias, name)
-	err = renameDirectoryNoReplace(s.stageFD, filepath.Base(stage), parent, name)
-	if errors.Is(err, unix.EEXIST) {
-		if err := verifyPublishedDirectory(ctx, parent, name, manifest); err != nil {
-			return "", err
-		}
-	} else if err != nil {
+	if err := writePublication(attempt, intent); err != nil {
 		return "", err
 	}
+	prepared = true
 	if err := unix.Fsync(s.stageFD); err != nil {
 		return "", err
 	}
-	if err := syncDirectoryChain(parent); err != nil {
-		return "", err
-	}
-	return target, nil
+	return s.publishDirectory(attempt, parent, name, target)
 }
 
-func openDeliveryParent(root int, installation, feed string) (int, error) {
+func openDeliveryParent(root int, names ...string) (int, error) {
 	current, err := unix.Dup(root)
 	if err != nil {
 		return -1, err
 	}
-	for _, name := range []string{installation, feed} {
+	for _, name := range names {
 		err := unix.Mkdirat(current, name, 0o700)
 		if err != nil && !errors.Is(err, unix.EEXIST) {
 			_ = unix.Close(current)

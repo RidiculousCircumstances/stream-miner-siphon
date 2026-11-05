@@ -71,6 +71,7 @@ func TestApplyRemoteConfigKeepsLocalSinkEndpoint(t *testing.T) {
 			MaxObjectSizeBytes:     100,
 			SpoolMaxBytes:          1000,
 			BatchSize:              5,
+			DownloadConcurrency:    4,
 			PollIntervalSec:        2,
 			RetryAttempts:          3,
 			RetryBackoffSec:        1,

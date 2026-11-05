@@ -48,7 +48,7 @@ func TestDirectoryDeliverySkipsArchiveSpoolAndReplaysPendingAck(t *testing.T) {
 	if err != nil || result.Progressed != 1 || len(cp.ackRequests) != 0 {
 		t.Fatalf("directory processing: %+v %v", result, err)
 	}
-	target := filepath.Join(output, string(testInstallation), "orders", "1-bundle", "result")
+	target := filepath.Join(output, string(testInstallation), "orders", "no-source", "1-bundle", "result")
 	actual, err := os.ReadFile(target)
 	if err != nil || !bytes.Equal(actual, body) {
 		t.Fatalf("wrong directory result: %v", err)

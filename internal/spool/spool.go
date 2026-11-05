@@ -41,6 +41,7 @@ type Spool struct {
 	maxObjectSizeBytes int64
 	maxSpoolBytes      int64
 	payloadBytes       int64
+	reservedBytes      int64
 	mu                 sync.Mutex
 }
 
@@ -95,9 +96,15 @@ func (s *Spool) Download(
 	if grant.SizeBytes > s.maxObjectSizeBytes {
 		return Payload{}, PayloadValidationError{Message: "export payload exceeds configured object size limit"}
 	}
-	if err := s.ensureCapacity(grant.SizeBytes); err != nil {
+	if err := s.reserve(grant.SizeBytes); err != nil {
 		return Payload{}, err
 	}
+	reserved := true
+	defer func() {
+		if reserved {
+			s.release(grant.SizeBytes)
+		}
+	}()
 	reader, err := open(ctx, grant)
 	if err != nil {
 		return Payload{}, err
@@ -162,15 +169,16 @@ func (s *Spool) Download(
 	previousSize := int64(0)
 	if stat, err := os.Stat(finalPath); err == nil {
 		previousSize = stat.Size()
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return Payload{}, err
 	}
 	if err := os.Rename(tmpPath, finalPath); err != nil {
 		return Payload{}, err
 	}
-	if err := os.Chmod(finalPath, 0o600); err != nil {
-		return Payload{}, err
-	}
 	s.mu.Lock()
 	s.payloadBytes += size - previousSize
+	s.reservedBytes -= grant.SizeBytes
+	reserved = false
 	s.mu.Unlock()
 	return Payload{Path: finalPath, SizeBytes: size, SHA256: sum}, nil
 }
@@ -198,16 +206,26 @@ func (s *Spool) Cleanup(payload *Payload) error {
 	return nil
 }
 
-func (s *Spool) ensureCapacity(expectedSize int64) error {
+func (s *Spool) reserve(expectedSize int64) error {
+	if expectedSize < 0 {
+		return PayloadValidationError{Message: "export payload size cannot be negative"}
+	}
 	if expectedSize > s.maxSpoolBytes {
 		return CapacityError{Message: "export payload exceeds configured spool size limit"}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.payloadBytes+expectedSize > s.maxSpoolBytes {
+	if expectedSize > s.maxSpoolBytes-s.payloadBytes-s.reservedBytes {
 		return CapacityError{Message: "export consumer spool capacity exceeded"}
 	}
+	s.reservedBytes += expectedSize
 	return nil
+}
+
+func (s *Spool) release(size int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reservedBytes -= size
 }
 
 func cleanupTemporaryPayloads(rootDir string) error {

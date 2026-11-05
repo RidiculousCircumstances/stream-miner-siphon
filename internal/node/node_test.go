@@ -402,7 +402,7 @@ func TestRunOnceReclaimsPendingAckWhenStoredClaimTokenIsStale(t *testing.T) {
 		},
 		claimResponse: api.ClaimedDelivery{Delivery: envelope.Delivery, ClaimToken: "fresh-claim"},
 	}
-	dp := &fakeDP{}
+	dp := &fakeDP{grantBatch: api.DownloadGrantBatchResponse{Grants: []api.DownloadGrantBatchItem{{DeliveryID: 7, Grant: api.DownloadGrant{SourceIdentity: testSource, SHA256: "sha", SizeBytes: 7, Format: api.FormatRaw}}}}}
 	writer := &recordingSink{}
 	consumer := newTestNode(t, cp, dp, writer)
 	externalRef := "file:///already-written"
@@ -502,15 +502,15 @@ func TestRunOnceTreatsRetryableGrantBatchErrorAsRecoverable(t *testing.T) {
 	}
 }
 
-func newTestNode(t *testing.T, cp *fakeCP, dp *fakeDP, writer sink.Sink) *Node {
+func newTestNode(t *testing.T, cp ControlPlane, dp DataPlane, writer sink.Sink) *Node {
 	t.Helper()
 	return newTestNodeWithSpool(t, cp, dp, writer, 1024, 2048)
 }
 
 func newTestNodeWithSpool(
 	t *testing.T,
-	cp *fakeCP,
-	dp *fakeDP,
+	cp ControlPlane,
+	dp DataPlane,
 	writer sink.Sink,
 	maxObjectSizeBytes int64,
 	maxSpoolBytes int64,
@@ -537,6 +537,7 @@ func newTestNodeWithSpool(
 		MaxObjectSizeBytes:  maxObjectSizeBytes,
 		SpoolMaxBytes:       maxSpoolBytes,
 		BatchSize:           10,
+		DownloadConcurrency: 10,
 		PollInterval:        time.Second,
 		RetryAttempts:       1,
 		RetryBackoff:        time.Millisecond,

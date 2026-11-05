@@ -98,7 +98,7 @@ func runNode(configPath string, once bool) error {
 			return err
 		}
 		defer runner.Close()
-		result, err := runner.node.RunOnce(ctx)
+		result, err := runner.RunOnce(ctx)
 		if err != nil {
 			return err
 		}
@@ -113,7 +113,7 @@ func runNode(configPath string, once bool) error {
 			return err
 		}
 		defer runner.Close()
-		err = runner.node.RunForever(ctx)
+		err = runner.RunForever(ctx)
 		if err == context.Canceled {
 			return nil
 		}
@@ -256,19 +256,7 @@ func generateRuntimeToken() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(value), nil
 }
 
-type activeRunner struct {
-	cfg  config.Config
-	node *node.Node
-}
-
-func (r *activeRunner) Close() error {
-	if r == nil || r.node == nil {
-		return nil
-	}
-	return r.node.Close()
-}
-
-func buildRunner(cfg config.Config, logger *slog.Logger) (*activeRunner, error) {
+func buildRunner(cfg config.Config, logger *slog.Logger) (*node.Node, error) {
 	cp, dp, spooler, journal, writer, err := buildDependencies(cfg)
 	if err != nil {
 		return nil, err
@@ -279,57 +267,77 @@ func buildRunner(cfg config.Config, logger *slog.Logger) (*activeRunner, error) 
 		_ = journal.Close()
 		return nil, err
 	}
-	return &activeRunner{cfg: cfg, node: consumer}, nil
+	return consumer, nil
 }
 
 func runManagedForever(ctx context.Context, local config.Config, logger *slog.Logger) error {
-	var runner *activeRunner
-	var currentVersion int
-	var currentInstallation api.InstallationID
-	nextRefresh := time.Time{}
+	var running *runningRunner
 	defer func() {
-		_ = runner.Close()
+		if running != nil {
+			_ = running.stop()
+		}
 	}()
+	var current state.NodeState
+	nextRefresh := time.NewTimer(0)
+	defer nextRefresh.Stop()
 	for {
+		var stopped <-chan struct{}
+		if running != nil {
+			stopped = running.done
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		default:
-		}
-		if runner == nil || time.Now().UTC().After(nextRefresh) {
+		case <-stopped:
+			return running.err
+		case <-nextRefresh.C:
 			cfg, nodeState, err := resolveRuntimeConfig(ctx, local)
 			if err != nil {
 				return err
 			}
-			if runner == nil || nodeState.ConfigVersion != currentVersion || nodeState.InstallationID != currentInstallation {
-				_ = runner.Close()
-				runner, err = buildRunner(cfg, logger)
+			if running == nil || nodeState.ConfigVersion != current.ConfigVersion || nodeState.InstallationID != current.InstallationID {
+				if running != nil {
+					if err := running.stop(); err != nil {
+						return err
+					}
+					running = nil
+				}
+				runner, err := buildRunner(cfg, logger)
 				if err != nil {
 					return err
 				}
-				currentVersion = nodeState.ConfigVersion
-				currentInstallation = nodeState.InstallationID
+				running = startRunner(ctx, runner)
+				current = nodeState
 			}
-			nextRefresh = time.Now().UTC().Add(cfg.RefreshAfter)
+			nextRefresh.Reset(cfg.RefreshAfter)
 			if err := heartbeat(ctx, cfg, nodeState.InstallationID); err != nil {
 				logger.Warn("export consumer node heartbeat failed", "error", err)
 			}
 		}
-		result, err := runner.node.RunOnce(ctx)
-		if err != nil {
-			return err
-		}
-		delay := loopDelay(runner.cfg, result)
-		if delay > 0 {
-			timer := time.NewTimer(delay)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return ctx.Err()
-			case <-timer.C:
-			}
-		}
 	}
+}
+
+type runningRunner struct {
+	runner *node.Node
+	cancel context.CancelFunc
+	done   chan struct{}
+	err    error
+}
+
+func startRunner(ctx context.Context, runner *node.Node) *runningRunner {
+	work, cancel := context.WithCancel(ctx)
+	running := &runningRunner{runner: runner, cancel: cancel, done: make(chan struct{})}
+	go func() {
+		running.err = runner.RunForever(work)
+		close(running.done)
+	}()
+	return running
+}
+
+func (r *runningRunner) stop() error {
+	r.cancel()
+	<-r.done
+	return r.runner.Close()
 }
 
 func resolveRuntimeConfig(ctx context.Context, local config.Config) (config.Config, state.NodeState, error) {
@@ -382,16 +390,6 @@ func heartbeat(ctx context.Context, cfg config.Config, installationID api.Instal
 	snapshot, _ := readiness.Check(ctx, cfg, cp, dp, health.SourceHeartbeat)
 	_, err = cp.Heartbeat(ctx, installationID, nodeMetadata(), snapshot)
 	return err
-}
-
-func loopDelay(cfg config.Config, result node.RunOnceResult) time.Duration {
-	if result.RetryAfterSec != nil && *result.RetryAfterSec > 0 {
-		return time.Duration(*result.RetryAfterSec) * time.Second
-	}
-	if result.Progressed == 0 {
-		return cfg.PollInterval
-	}
-	return 0
 }
 
 func stateFromRuntime(runtime api.NodeRuntimeConfigResponse, token string) state.NodeState {

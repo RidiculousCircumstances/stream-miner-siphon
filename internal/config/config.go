@@ -18,8 +18,10 @@ const (
 	SinkHTTP      = "http"
 	SinkDirectory = "directory"
 
-	DefaultMaxObjectSizeBytes = int64(1024 * 1024 * 1024)
-	DefaultSpoolMaxBytes      = int64(10 * 1024 * 1024 * 1024)
+	DefaultMaxObjectSizeBytes  = int64(1024 * 1024 * 1024)
+	DefaultSpoolMaxBytes       = int64(10 * 1024 * 1024 * 1024)
+	DefaultDownloadConcurrency = 4
+	MaxDownloadConcurrency     = 32
 )
 
 type Config struct {
@@ -38,6 +40,7 @@ type Config struct {
 	MaxObjectSizeBytes  int64         `yaml:"max_object_size_bytes"`
 	SpoolMaxBytes       int64         `yaml:"spool_max_bytes"`
 	BatchSize           int           `yaml:"batch_size"`
+	DownloadConcurrency int           `yaml:"download_concurrency"`
 	PollInterval        time.Duration `yaml:"poll_interval_sec"`
 	RetryAttempts       int           `yaml:"retry_attempts"`
 	RetryBackoff        time.Duration `yaml:"retry_backoff_sec"`
@@ -64,6 +67,7 @@ type fileConfig struct {
 	MaxObjectSizeBytes     *int64 `yaml:"max_object_size_bytes"`
 	SpoolMaxBytes          *int64 `yaml:"spool_max_bytes"`
 	BatchSize              *int   `yaml:"batch_size"`
+	DownloadConcurrency    *int   `yaml:"download_concurrency"`
 	PollIntervalSec        *int64 `yaml:"poll_interval_sec"`
 	RetryAttempts          *int   `yaml:"retry_attempts"`
 	RetryBackoffSec        *int64 `yaml:"retry_backoff_sec"`
@@ -113,6 +117,7 @@ func defaults() Config {
 		MaxObjectSizeBytes:  DefaultMaxObjectSizeBytes,
 		SpoolMaxBytes:       DefaultSpoolMaxBytes,
 		BatchSize:           20,
+		DownloadConcurrency: DefaultDownloadConcurrency,
 		PollInterval:        5 * time.Second,
 		RetryAttempts:       3,
 		RetryBackoff:        time.Second,
@@ -178,6 +183,9 @@ func mergeFile(cfg *Config, path string) error {
 	if parsed.BatchSize != nil {
 		cfg.BatchSize = *parsed.BatchSize
 	}
+	if parsed.DownloadConcurrency != nil {
+		cfg.DownloadConcurrency = *parsed.DownloadConcurrency
+	}
 	if parsed.PollIntervalSec != nil {
 		cfg.PollInterval = time.Duration(*parsed.PollIntervalSec) * time.Second
 	}
@@ -225,6 +233,9 @@ func mergeEnv(cfg *Config) error {
 		return err
 	}
 	if err := envInt("SIPHON_BATCH_SIZE", &cfg.BatchSize); err != nil {
+		return err
+	}
+	if err := envInt("SIPHON_DOWNLOAD_CONCURRENCY", &cfg.DownloadConcurrency); err != nil {
 		return err
 	}
 	if err := envSeconds("SIPHON_POLL_INTERVAL_SEC", &cfg.PollInterval); err != nil {
@@ -296,6 +307,7 @@ func applyNodeConfig(cfg *Config, nodeConfig api.NodeConfig) {
 	cfg.MaxObjectSizeBytes = nodeConfig.MaxObjectSizeBytes
 	cfg.SpoolMaxBytes = nodeConfig.SpoolMaxBytes
 	cfg.BatchSize = nodeConfig.BatchSize
+	cfg.DownloadConcurrency = nodeConfig.DownloadConcurrency
 	cfg.PollInterval = durationFromSeconds(nodeConfig.PollIntervalSec)
 	cfg.RetryAttempts = nodeConfig.RetryAttempts
 	cfg.RetryBackoff = durationFromSeconds(nodeConfig.RetryBackoffSec)
@@ -324,6 +336,9 @@ func (c Config) validateRuntime(errs *[]error) {
 	positiveInt64(errs, "max_object_size_bytes", c.MaxObjectSizeBytes)
 	positiveInt64(errs, "spool_max_bytes", c.SpoolMaxBytes)
 	positiveInt(errs, "batch_size", c.BatchSize)
+	if c.DownloadConcurrency < 1 || c.DownloadConcurrency > MaxDownloadConcurrency {
+		*errs = append(*errs, fmt.Errorf("download_concurrency must be between 1 and %d", MaxDownloadConcurrency))
+	}
 	positiveDuration(errs, "poll_interval", c.PollInterval)
 	positiveInt(errs, "retry_attempts", c.RetryAttempts)
 	positiveDuration(errs, "retry_backoff", c.RetryBackoff)

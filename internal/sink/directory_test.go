@@ -80,7 +80,7 @@ func TestDirectoryStreamsOutsideWatchedRootAndReplaysAfterRestart(t *testing.T) 
 	observed := false
 	open := func(ctx context.Context, grant api.DownloadGrant) (io.ReadCloser, error) {
 		observed = true
-		found, err := filepath.Glob(filepath.Join(root, string(testInstallation), "orders", "*"))
+		found, err := filepath.Glob(filepath.Join(root, string(testInstallation), "orders", "no-source", "*"))
 		if err != nil || len(found) != 0 {
 			t.Fatalf("partial output visible: %v %v", found, err)
 		}
@@ -112,12 +112,15 @@ func TestDirectoryStreamsOutsideWatchedRootAndReplaysAfterRestart(t *testing.T) 
 	if err := os.WriteFile(filepath.Join(target, "nested", "текст"), []byte("changed"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := writer.WriteStream(context.Background(), envelope(), grant, openDirectoryBytes(content)); err == nil {
-		t.Fatal("changed published tree accepted")
+	if _, err := writer.WriteStream(context.Background(), envelope(), grant, openDirectoryBytes(content)); err != nil {
+		t.Fatalf("consumer mutation prevented recovery: %v", err)
 	}
 	body, _ = os.ReadFile(filepath.Join(target, "nested", "текст"))
 	if string(body) != "changed" {
 		t.Fatal("existing target was overwritten")
+	}
+	if err := writer.ForgetPublication(testInstallation, envelope().Delivery.ID); err != nil {
+		t.Fatal(err)
 	}
 	entries, err := os.ReadDir(writer.stage)
 	if err != nil || len(entries) != 0 {
@@ -149,7 +152,7 @@ func TestDirectoryRejectsUnsafeArchiveMembers(t *testing.T) {
 			if !errors.As(err, &failure) || failure.Retryable {
 				t.Fatalf("unsafe archive accepted: %v", err)
 			}
-			targets, _ := filepath.Glob(filepath.Join(root, string(testInstallation), "orders", "*"))
+			targets, _ := filepath.Glob(filepath.Join(root, string(testInstallation), "orders", "no-source", "*"))
 			if len(targets) != 0 {
 				t.Fatalf("rejected archive published: %v", targets)
 			}
@@ -260,8 +263,8 @@ func TestDirectoryDoesNotFollowExistingTargetLinks(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(target, "file")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := writer.WriteStream(context.Background(), envelope(), grant, openDirectoryBytes(content)); err == nil {
-		t.Fatal("symlink accepted on replay")
+	if _, err := writer.WriteStream(context.Background(), envelope(), grant, openDirectoryBytes(content)); err != nil {
+		t.Fatalf("consumer symlink prevented metadata-only recovery: %v", err)
 	}
 	hash, _ := fileSHA256(outside)
 	expected := sha256.Sum256([]byte("hello"))

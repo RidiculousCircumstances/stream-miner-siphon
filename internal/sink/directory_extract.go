@@ -29,8 +29,6 @@ const (
 
 type extractedEntry struct {
 	directory bool
-	size      int64
-	sha256    string
 }
 
 type directoryContents map[string]extractedEntry
@@ -116,8 +114,7 @@ func extractDirectory(ctx context.Context, source io.Reader, destination string,
 			if err != nil {
 				return nil, err
 			}
-			digest := sha256.New()
-			size, copyErr := io.Copy(io.MultiWriter(file, digest), reader)
+			size, copyErr := io.Copy(file, reader)
 			if copyErr == nil && size != header.Size {
 				copyErr = invalidDirectory("directory file is truncated")
 			}
@@ -129,7 +126,7 @@ func extractDirectory(ctx context.Context, source io.Reader, destination string,
 				return nil, err
 			}
 			extractedBytes += size
-			entries[name] = extractedEntry{size: size, sha256: hex.EncodeToString(digest.Sum(nil))}
+			entries[name] = extractedEntry{}
 		}
 	}
 	// Consume the entire signed body, including padding; reject concatenated TARs.

@@ -13,6 +13,7 @@ type NodeConfig struct {
 	MaxObjectSizeBytes     int64   `json:"max_object_size_bytes"`
 	SpoolMaxBytes          int64   `json:"spool_max_bytes"`
 	BatchSize              int     `json:"batch_size"`
+	DownloadConcurrency    int     `json:"download_concurrency"`
 	PollIntervalSec        float64 `json:"poll_interval_sec"`
 	RetryAttempts          int     `json:"retry_attempts"`
 	RetryBackoffSec        float64 `json:"retry_backoff_sec"`
