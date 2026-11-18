@@ -38,6 +38,7 @@ const (
 )
 
 type ControlPlane interface {
+	WaitForDeliveries(ctx context.Context, installationID api.InstallationID, feedAlias, destinationAlias string, waitFor time.Duration) error
 	Readiness(ctx context.Context, feedAlias string, destinationAlias string) (api.ConsumerReadiness, error)
 	ClaimBatch(ctx context.Context, installationID api.InstallationID, feedAlias string, destinationAlias string, limit int) (api.ClaimBatchResponse, error)
 	Claim(ctx context.Context, installationID api.InstallationID, deliveryID int, destinationAlias string) (api.ClaimedDelivery, error)

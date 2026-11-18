@@ -755,3 +755,14 @@ func TestSequentialDeliveriesReleaseSpoolCapacity(t *testing.T) {
 		t.Fatalf("spool blocked completed deliveries: %d", writer.writeCount)
 	}
 }
+
+func (f *fakeCP) WaitForDeliveries(ctx context.Context, _ api.InstallationID, _, _ string, waitFor time.Duration) error {
+	timer := time.NewTimer(waitFor)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}

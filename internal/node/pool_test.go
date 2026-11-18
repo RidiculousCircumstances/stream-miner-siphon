@@ -222,3 +222,73 @@ func TestPoolRefillsAndAcknowledgesWhileSlowDownloadContinues(t *testing.T) {
 		t.Fatalf("actual HTTP concurrency=%d", peak.Load())
 	}
 }
+
+type wakingControlPlane struct {
+	poolControlPlane
+	waiting chan struct{}
+	wake    chan struct{}
+	waiters atomic.Int32
+}
+
+func (p *wakingControlPlane) WaitForDeliveries(ctx context.Context, _ api.InstallationID, _, _ string, _ time.Duration) error {
+	p.waiters.Add(1)
+	defer p.waiters.Add(-1)
+	select {
+	case p.waiting <- struct{}{}:
+	default:
+	}
+	select {
+	case <-p.wake:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func TestPoolReceivesNewWorkDuringIdleWaitAndJoinsWaitOnShutdown(t *testing.T) {
+	body := []byte("new delivery")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(body)
+	}))
+	defer server.Close()
+	cp := &wakingControlPlane{poolControlPlane: poolControlPlane{acked: make(chan int, 8)},
+		waiting: make(chan struct{}, 1), wake: make(chan struct{}, 1)}
+	dp := poolDataPlane{url: server.URL, grant: testGrant(body), client: server.Client()}
+	writer, err := sink.NewFile(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	consumer := newTestNode(t, cp, dp, writer)
+	consumer.cfg.PollInterval = 20 * time.Second
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- consumer.RunForever(ctx) }()
+	defer func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Error("node did not join idle wait")
+		}
+		if cp.waiters.Load() != 0 {
+			t.Error("idle wait leaked")
+		}
+	}()
+	select {
+	case <-cp.waiting:
+	case <-time.After(time.Second):
+		t.Fatal("node did not wait for work")
+	}
+	cp.mu.Lock()
+	cp.total = 1
+	cp.mu.Unlock()
+	cp.wake <- struct{}{}
+	select {
+	case id := <-cp.acked:
+		if id != 1 {
+			t.Fatalf("unexpected delivery %d", id)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("node waited for polling timer despite wakeup")
+	}
+}

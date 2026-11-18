@@ -7,6 +7,8 @@ import (
 	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/api"
 )
 
+const maxDeliveryWait = 20 * time.Second
+
 type transfer struct {
 	source api.InstallationID
 	claim  api.ClaimedDelivery
@@ -78,8 +80,19 @@ func (n *Node) RunForever(ctx context.Context) error {
 	var source api.InstallationID
 	nextPoll := time.Time{}
 	backoffUntil := time.Time{}
+	var waitResult <-chan error
+	var waitCancel context.CancelFunc
+	stopWait := func() {
+		if waitResult != nil {
+			waitCancel()
+			<-waitResult
+			waitResult = nil
+		}
+	}
+	defer stopWait()
 	for ctx.Err() == nil {
 		if active < n.cfg.DownloadConcurrency && !time.Now().Before(nextPoll) {
+			stopWait()
 			identity, pending, err := n.preparePoll(ctx, source, activeIDs)
 			if err != nil {
 				cancel()
@@ -108,6 +121,16 @@ func (n *Node) RunForever(ctx context.Context) error {
 				backoffUntil = later(backoffUntil, time.Now().Add(delay))
 			} else if result.Seen == 0 {
 				delay = n.cfg.PollInterval
+				if source != "" && !time.Now().Before(backoffUntil) {
+					waitCtx, cancelWait := context.WithCancel(ctx)
+					waitCancel = cancelWait
+					resultCh := make(chan error, 1)
+					waitResult = resultCh
+					go func(source api.InstallationID) {
+						resultCh <- n.cp.WaitForDeliveries(waitCtx, source, n.cfg.FeedAlias,
+							n.cfg.DestinationAlias, min(n.cfg.PollInterval, maxDeliveryWait))
+					}(source)
+				}
 			}
 			nextPoll = later(time.Now().Add(delay), backoffUntil)
 		}
@@ -122,18 +145,30 @@ func (n *Node) RunForever(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			timer.Stop()
+		case err := <-waitResult:
+			timer.Stop()
+			waitCancel()
+			waitResult = nil
+			if err == nil {
+				nextPoll = backoffUntil
+			} else {
+				n.logOperation("wait", "error", failureReason(err), 0)
+				if delay := retryAfterDuration(apiRetryAfter(err)); delay > 0 {
+					backoffUntil = later(backoffUntil, time.Now().Add(withJitter(delay)))
+					nextPoll = later(nextPoll, backoffUntil)
+				}
+			}
 		case item := <-completed:
 			timer.Stop()
+			stopWait()
 			active--
 			delete(activeIDs, item.deliveryID)
 			// Transfer errors back off admission; successful ACKs immediately
 			// release a slot even when another download is still running.
 			if item.retryAfterSec != nil {
 				backoffUntil = later(backoffUntil, time.Now().Add(withJitter(retryAfterDuration(item.retryAfterSec))))
-				nextPoll = backoffUntil
-			} else {
-				nextPoll = backoffUntil
 			}
+			nextPoll = backoffUntil
 		case <-timer.C:
 		}
 	}

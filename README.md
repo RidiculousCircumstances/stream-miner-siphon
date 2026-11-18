@@ -328,3 +328,13 @@ delete downloaded files. No manual journal reset is required.
 
 Node runtime state also records the source UUID. A new installation refreshes
 the runtime even when the restored Node configuration version is unchanged.
+
+### Waiting for deliveries
+
+When a route has no claimable work, the node keeps one authenticated HTTPS wait
+alongside its active downloads. The server wakes it when work becomes available;
+the existing claim API still assigns ownership. Completing a transfer cancels
+and joins the idle wait so the free slot can be refilled immediately. The wait
+stays within the configured polling interval, a 20-second server cap and 80% of
+the Control Plane HTTP timeout. Connection failures retain polling/backoff.
+Shutdown joins the wait before draining downloads. Broker access is unnecessary.

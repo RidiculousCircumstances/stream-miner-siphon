@@ -94,6 +94,30 @@ func (c *ControlPlane) Readiness(ctx context.Context, feedAlias string, destinat
 	return output, err
 }
 
+func (c *ControlPlane) WaitForDeliveries(ctx context.Context, installationID api.InstallationID,
+	feedAlias, destinationAlias string, waitFor time.Duration) error {
+	if c.client.Timeout > 0 {
+		waitFor = min(waitFor, c.client.Timeout*4/5)
+	}
+	values := url.Values{}
+	values.Set("feed_alias", feedAlias)
+	values.Set("destination_alias", destinationAlias)
+	values.Set("wait_seconds", strconv.FormatFloat(waitFor.Seconds(), 'f', 3, 64))
+	var output []api.DeliveryEnvelope
+	if err := c.request(ctx, http.MethodGet, installationID, "/exports/consumer/deliveries/wait", values, nil, &output); err != nil {
+		return err
+	}
+	if len(output) > 1 {
+		return api.ProtocolError{Message: "delivery wait response exceeds its bound"}
+	}
+	for _, envelope := range output {
+		if err := envelope.SourceIdentity.Require(installationID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (c *ControlPlane) ClaimBatch(ctx context.Context, installationID api.InstallationID, feedAlias string, destinationAlias string, limit int) (api.ClaimBatchResponse, error) {
 	var output api.ClaimBatchResponse
 	input := api.ClaimBatchRequest{
