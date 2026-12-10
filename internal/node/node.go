@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"math"
 	"math/rand/v2"
+	"path/filepath"
 	"time"
 
 	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/api"
@@ -33,8 +34,7 @@ const (
 	reasonSink              = "sink"
 	reasonSpool             = "spool"
 
-	defaultRetryAfterSec  = 1
-	rejectReasonMaxLength = 1000
+	defaultRetryAfterSec = 1
 )
 
 type ControlPlane interface {
@@ -245,6 +245,8 @@ func (n *Node) processClaim(ctx context.Context, source api.InstallationID, clai
 		nil,
 		claim.ClaimToken,
 	)
+	n.logger.Info("siphon_delivery", "operation", "transfer", "installation", string(source),
+		"delivery_id", deliveryID, "dataset", envelope.DatasetName, "size_bytes", grant.SizeBytes)
 	externalRef, err := n.writeDelivery(ctx, *envelope, grant, func() error { return n.journal.BeginSinkAttempt(pendingRecord) })
 	if err != nil {
 		var sinkErr sink.Error
@@ -255,18 +257,18 @@ func (n *Node) processClaim(ctx context.Context, source api.InstallationID, clai
 			if deleteErr := n.journal.DeleteSinkAttempt(source, deliveryID); deleteErr != nil {
 				return n.recoverableClaimFailure(deliveryID, "ack", deleteErr)
 			}
-			n.logger.Error("export delivery sink rejected payload", "delivery_id", deliveryID, "error", err)
+			n.logger.Error("export delivery sink rejected payload", "delivery_id", deliveryID, "reason", failureReason(err))
 			n.rejectOwned(ctx, source, deliveryID, claim.ClaimToken, err)
 			return claimResult{progressed: true}
 		}
 		return n.recoverableClaimFailure(deliveryID, "sink_write", err)
 	}
-	n.logOperation("sink_write", "success", "", deliveryID)
-
 	pendingRecord.ExternalRef = stringPtr(externalRef)
 	if err := n.journal.CompleteSinkAttempt(pendingRecord); err != nil {
 		return n.recoverableClaimFailure(deliveryID, "ack", err)
 	}
+	n.logger.Info("siphon_delivery", "operation", "persisted", "installation", string(source),
+		"delivery_id", deliveryID, "path", safeResultPath(externalRef))
 	if err := n.forgetPublication(source, deliveryID); err != nil {
 		return n.recoverableClaimFailure(deliveryID, "ack", err)
 	}
@@ -281,7 +283,7 @@ func (n *Node) processClaim(ctx context.Context, source api.InstallationID, clai
 }
 
 func (n *Node) recoverableClaimFailure(deliveryID int, operation string, err error) claimResult {
-	n.logger.Error("export delivery processing is recoverable", "delivery_id", deliveryID, "operation", operation, "error", err)
+	n.logger.Error("export delivery processing is recoverable", "delivery_id", deliveryID, "operation", operation, "reason", failureReason(err))
 	n.logOperation(operation, "error", failureReason(err), deliveryID)
 	retryAfter := apiRetryAfter(err)
 	if retryAfter == nil {
@@ -390,16 +392,16 @@ func (n *Node) ackCompletedBatch(ctx context.Context, source api.InstallationID,
 }
 
 func (n *Node) rejectOwned(ctx context.Context, source api.InstallationID, deliveryID int, claimToken string, err error) {
-	reason := rejectReason(err)
+	reason := failureReason(err)
 	retryErr := n.retryVoid(ctx, "reject", func() error {
 		return n.cp.Reject(ctx, source, deliveryID, n.cfg.DestinationAlias, claimToken, reason)
 	})
 	if retryErr != nil {
-		n.logger.Error("export delivery reject failed", "delivery_id", deliveryID, "error", retryErr)
+		n.logger.Error("export delivery reject failed", "delivery_id", deliveryID, "reason", failureReason(retryErr))
 		n.logOperation("reject", "error", reasonRejectFailed, deliveryID)
 		return
 	}
-	n.logOperation("reject", "success", "", deliveryID)
+	n.logOperation("reject", "success", reason, deliveryID)
 }
 
 func (n *Node) retryVoid(ctx context.Context, operation string, fn func() error) error {
@@ -520,6 +522,9 @@ func failureReason(err error) string {
 	}
 	var sinkErr sink.Error
 	if errors.As(err, &sinkErr) {
+		if sinkErr.Code != "" {
+			return sinkErr.Code
+		}
 		return reasonSink
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -598,14 +603,6 @@ func withJitter(delay time.Duration) time.Duration {
 	return delay + time.Duration(rand.Int64N(int64(maxJitter)))
 }
 
-func rejectReason(err error) string {
-	message := err.Error()
-	if len(message) > rejectReasonMaxLength {
-		return message[:rejectReasonMaxLength]
-	}
-	return message
-}
-
 func stringPtr(value string) *string {
 	if value == "" {
 		return nil
@@ -618,4 +615,11 @@ func claimedDeliveryID(claim api.ClaimedDelivery) int {
 		return claim.Envelope.Delivery.ID
 	}
 	return claim.Delivery.ID
+}
+
+func safeResultPath(reference string) string {
+	if filepath.IsAbs(reference) {
+		return reference
+	}
+	return ""
 }

@@ -22,6 +22,7 @@ import (
 )
 
 type Error struct {
+	Code      string
 	Message   string
 	Retryable bool
 }

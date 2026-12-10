@@ -211,3 +211,36 @@ func assertMode(t *testing.T, path string, expected os.FileMode) {
 		t.Fatalf("%s mode: expected %o, got %o", path, expected, info.Mode().Perm())
 	}
 }
+
+func TestCheckSettledBlocksOutputMovesWhileDeliveryNeedsRecovery(t *testing.T) {
+	dir := t.TempDir()
+	if err := CheckSettled(dir); err != nil {
+		t.Fatal(err)
+	}
+	journal, err := OpenInSpoolDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer journal.Close()
+	source := testInstallation
+	record := NewRecord(source, 1, "test-delivery", "feed", "destination", nil, "dataset",
+		"sha", 1024, nil, "claim-fixture")
+	if err := journal.BeginSinkAttempt(record); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckSettled(dir); err == nil {
+		t.Fatal("ignored an unfinished publication")
+	}
+	if err := journal.CompleteSinkAttempt(record); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckSettled(dir); err == nil {
+		t.Fatal("ignored a pending acknowledgement")
+	}
+	if err := journal.Delete(source, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckSettled(dir); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -20,10 +20,15 @@ const (
 )
 
 type publicationIntent struct {
-	Target      string `json:"target"`
-	SHA256      string `json:"sha256"`
-	SizeBytes   int64  `json:"size_bytes"`
-	Destination string `json:"destination"`
+	Replace        bool               `json:"replace,omitempty"`
+	InstallationID api.InstallationID `json:"installation_id,omitempty"`
+	DeliveryID     int                `json:"delivery_id,omitempty"`
+	Device         uint64             `json:"device,omitempty"`
+	Inode          uint64             `json:"inode,omitempty"`
+	Target         string             `json:"target"`
+	SHA256         string             `json:"sha256"`
+	SizeBytes      int64              `json:"size_bytes"`
+	Destination    string             `json:"destination"`
 }
 
 func (s *Directory) RetireOtherInstallations(installation api.InstallationID) error {
@@ -41,13 +46,28 @@ func (s *Directory) RetireOtherInstallations(installation api.InstallationID) er
 	}
 	changed := false
 	for _, entry := range entries {
+		if entry.Name() == publicationTargets && entry.IsDir() {
+			continue
+		}
 		if strings.HasPrefix(entry.Name(), "delivery-"+string(installation)+"-") {
 			continue
 		}
 		if !strings.HasPrefix(entry.Name(), "delivery-") || !entry.IsDir() {
 			return fmt.Errorf("unrecognized directory staging entry")
 		}
-		if err := os.RemoveAll(filepath.Join(s.stage, entry.Name())); err != nil {
+		attempt := filepath.Join(s.stage, entry.Name())
+		if intent, err := readPublication(attempt); err == nil && intent.DeliveryID > 0 {
+			state, err := s.readTargetState(s.targetRecord(intent.Target))
+			if err != nil {
+				return err
+			}
+			if state.Pending != nil && *state.Pending == intent {
+				continue
+			}
+		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if err := os.RemoveAll(attempt); err != nil {
 			return err
 		}
 		changed = true

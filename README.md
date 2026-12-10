@@ -33,6 +33,125 @@ macOS amd64/arm64 binaries are published for developer local runs and
 diagnostics. Linux remains the only host-level service install target in the
 first release line. Windows binaries can be built for local experiments.
 
+## Set up and operate a node from the terminal
+
+Run the platform-specific Siphon binary as your normal user:
+
+```bash
+stream-miner-siphon tui --lang en
+stream-miner-siphon tui --lang ru
+```
+
+The wizard asks for the Platform URL, a one-time node enrollment token, and
+output settings. It masks the token and saves the issued runtime credential in
+private node state. An existing service or workspace is shown on reopening;
+enrollment is an explicit one-time action. Use **Diagnostics** to check the
+connection and **Maintenance** to review and install a Linux/systemd service.
+The same screen offers manual foreground execution, including on macOS.
+Closing the console leaves an installed worker running.
+
+By default a manual workspace uses the operating system's user configuration
+directory. The default TUI service install uses
+`/etc/stream-miner/siphon.env`, `/var/lib/stream-miner-siphon`, and
+`/usr/local/bin/stream-miner-siphon`. Existing installations keep their configured
+paths. **Inspect installed service** reads protected details with explicit
+authorization. The console elevates individual host operations through sudo.
+Service removal preserves configuration, registration, the spool journal and
+results. A later install can reuse the retained service configuration.
+
+### Choose a result layout
+
+For a route that receives directory Datasets, set:
+
+| Setting | Value |
+| --- | --- |
+| Output directory | `/data/results` |
+| Relative directory template | `{source_key}/{dataset_name}` |
+| On conflict | **Replace** |
+
+For example the source key `avito` and Dataset name `8499450280` produce
+`/data/results/avito/8499450280/`. The parser supplies the Dataset name when
+publishing a directory. The Platform supplies the source key in the delivery.
+The template is local and applies to the directory sink. The Platform still
+controls sink mode, route, polling and transfer settings. File and HTTP sinks
+retain their delivery paths and behavior.
+
+The empty template keeps the existing layout, including for sites that upgrade
+without editing settings. Placeholders use a whole path component. Literal
+components and substitutions permit ASCII letters, digits, underscore, hyphen
+and dot. Hidden and trailing-dot components, separators, relative traversal and
+absolute paths are rejected. A template must contain `{dataset_name}`; using
+`{source_key}` requires that the delivery supply it. Invalid or missing values
+cause a delivery rejection with a path reason. Components are limited to
+255 bytes, templates to 16 components and resolved paths to 1023 bytes.
+
+A change to the service's output settings drains a running service and checks
+the journal before saving. If a transfer or acknowledgement still requires
+recovery, the previous worker is restarted and the change can be tried again
+after it settles. On successful save, start the service to apply the displayed
+settings. Existing folders stay at their old paths. Use a fresh root when
+changing layouts that would overlap existing result paths.
+
+**Shared group access** gives an explicit way for a separate local user such as
+a scanner to read and remove results. The root must be owned by the Siphon
+service account, accessible only to the owner and its chosen group, with
+owner and group read/write/traverse permissions. Use the service’s primary
+group for newly created roots, or an existing output group that includes the
+service user and the intended consumer. The parent must allow both accounts
+to traverse it. New folders use setgid and owner/group access; files are
+readable by the group. Stage, state and journal remain private, and systemd
+loads the environment from a root-only file. Only grant group access to
+trusted consumers.
+
+### Publication, retries and filesystem support
+
+Siphon validates size, SHA-256 and archive contents in a private sibling of the
+output root. The output and staging must share a filesystem. If the mounted
+volume is itself the proposed root, use an output directory below the mount
+so that its staging sibling is on that volume.
+
+A new verified result atomically replaces the complete old directory. Linux
+uses an atomic directory exchange; macOS uses an atomic directory swap. A
+filesystem without the required operation fails explicitly. The isolated
+delivery test exercises the actual filesystem. The directory sink requires
+Linux or macOS. Service management requires Linux with systemd. The release
+downloads do not require Go at runtime.
+
+The ordering key is the Platform installation UUID and its delivery ID, scoped
+to the final path. A completed retry neither downloads nor republishes the
+current accepted result, including when the consumer has already deleted it.
+An older delayed delivery cannot replace a newer accepted result. A different
+Platform installation needs a separate output root for conflicting paths.
+Siphon retains a private record per managed path, including after consumer
+deletion. Keep the stage and journal with the workspace when backing up or
+moving a node. ACK records acceptance by Siphon; the external scanner owns the
+status of its separate processing.
+
+### Diagnose and update
+
+**Check connection** probes authorization, the configured Data Plane, and local
+storage and journal health without claiming work. **Test local delivery** writes
+a small validated directory to a temporary sibling on the output filesystem,
+reports the real and equivalent paths, tests replacement when selected, and
+cleans up. For a network end-to-end test, publish a small directory Dataset to
+an isolated test Feed. Diagnostics can save a private report containing bounded
+status and no tokens or signed download URLs.
+
+For an update, obtain the matching binary and trusted SHA-256 from your release
+channel. In **Maintenance**, enter the local artifact or HTTPS URL and
+checksum. Review the plan and apply it. An installed service update is run by
+systemd and continues after you close the console. Siphon drains the old
+worker, swaps the verified program, restarts and checks it, and restores the
+previous executable when startup fails. Reopen the console to use the updated
+interface. **Recover interrupted update** handles a host interruption before
+the transaction completed. For manually run workers, stop the worker before
+updating. A local manual upgrade interrupted at the binary exchange leaves the
+previous executable beside it as `.siphon-previous` for recovery.
+
+The corresponding CLI entry points are `configure`, `doctor --details`,
+`doctor-delivery`, `update`, and the `host` service commands. See
+`stream-miner-siphon help`.
+
 ## Build
 
 ```bash

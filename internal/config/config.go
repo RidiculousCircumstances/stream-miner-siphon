@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/api"
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/layout"
 	"gopkg.in/yaml.v3"
 )
 
@@ -25,6 +26,8 @@ const (
 )
 
 type Config struct {
+	Layout layout.Settings `yaml:"directory_layout"`
+
 	ControlPlaneURL     string        `yaml:"control_plane_url"`
 	DataPlaneURL        string        `yaml:"data_plane_url"`
 	ConsumerToken       string        `yaml:"consumer_token"`
@@ -52,6 +55,8 @@ type Config struct {
 }
 
 type fileConfig struct {
+	Layout layout.Settings `yaml:"directory_layout"`
+
 	ControlPlaneURL        string `yaml:"control_plane_url"`
 	DataPlaneURL           string `yaml:"data_plane_url"`
 	ConsumerToken          string `yaml:"consumer_token"`
@@ -101,10 +106,10 @@ func LoadLocal(path string) (Config, error) {
 			return Config{}, err
 		}
 	}
-	if err := mergeEnv(&cfg); err != nil {
+	if err := mergeEnv(&cfg, os.Getenv); err != nil {
 		return Config{}, err
 	}
-	return cfg, nil
+	return cfg, cfg.Layout.Validate()
 }
 
 func defaults() Config {
@@ -138,6 +143,7 @@ func mergeFile(cfg *Config, path string) error {
 	if err := yaml.Unmarshal(raw, &parsed); err != nil {
 		return fmt.Errorf("parse config file: %w", err)
 	}
+	cfg.Layout = parsed.Layout
 	if strings.TrimSpace(parsed.ControlPlaneURL) != "" {
 		cfg.ControlPlaneURL = strings.TrimSpace(parsed.ControlPlaneURL)
 	}
@@ -213,53 +219,56 @@ func mergeFile(cfg *Config, path string) error {
 	return nil
 }
 
-func mergeEnv(cfg *Config) error {
-	envText("SIPHON_CONTROL_PLANE_URL", &cfg.ControlPlaneURL)
-	envText("SIPHON_DATA_PLANE_URL", &cfg.DataPlaneURL)
-	envText("SIPHON_TOKEN", &cfg.ConsumerToken)
-	envText("SIPHON_ENROLLMENT_TOKEN", &cfg.EnrollmentToken)
-	envText("SIPHON_STATE_PATH", &cfg.StatePath)
-	envText("SIPHON_FEED_ALIAS", &cfg.FeedAlias)
-	envText("SIPHON_DESTINATION_ALIAS", &cfg.DestinationAlias)
-	envText("SIPHON_ALIAS", &cfg.ConsumerAlias)
-	envText("SIPHON_SINK", &cfg.Sink)
-	envText("SIPHON_SPOOL_DIR", &cfg.SpoolDir)
-	envText("SIPHON_FILE_DIR", &cfg.FileDir)
-	envText("SIPHON_HTTP_SINK_URL", &cfg.HTTPSinkURL)
-	if err := envInt64("SIPHON_MAX_OBJECT_SIZE_BYTES", &cfg.MaxObjectSizeBytes); err != nil {
+func mergeEnv(cfg *Config, lookup func(string) string) error {
+	envText(lookup, "SIPHON_PATH_TEMPLATE", &cfg.Layout.Template)
+	envText(lookup, "SIPHON_EXISTING_RESULT", &cfg.Layout.Conflict)
+	envText(lookup, "SIPHON_OUTPUT_ACCESS", &cfg.Layout.Access)
+	envText(lookup, "SIPHON_CONTROL_PLANE_URL", &cfg.ControlPlaneURL)
+	envText(lookup, "SIPHON_DATA_PLANE_URL", &cfg.DataPlaneURL)
+	envText(lookup, "SIPHON_TOKEN", &cfg.ConsumerToken)
+	envText(lookup, "SIPHON_ENROLLMENT_TOKEN", &cfg.EnrollmentToken)
+	envText(lookup, "SIPHON_STATE_PATH", &cfg.StatePath)
+	envText(lookup, "SIPHON_FEED_ALIAS", &cfg.FeedAlias)
+	envText(lookup, "SIPHON_DESTINATION_ALIAS", &cfg.DestinationAlias)
+	envText(lookup, "SIPHON_ALIAS", &cfg.ConsumerAlias)
+	envText(lookup, "SIPHON_SINK", &cfg.Sink)
+	envText(lookup, "SIPHON_SPOOL_DIR", &cfg.SpoolDir)
+	envText(lookup, "SIPHON_FILE_DIR", &cfg.FileDir)
+	envText(lookup, "SIPHON_HTTP_SINK_URL", &cfg.HTTPSinkURL)
+	if err := envInt64(lookup, "SIPHON_MAX_OBJECT_SIZE_BYTES", &cfg.MaxObjectSizeBytes); err != nil {
 		return err
 	}
-	if err := envInt64("SIPHON_SPOOL_MAX_BYTES", &cfg.SpoolMaxBytes); err != nil {
+	if err := envInt64(lookup, "SIPHON_SPOOL_MAX_BYTES", &cfg.SpoolMaxBytes); err != nil {
 		return err
 	}
-	if err := envInt("SIPHON_BATCH_SIZE", &cfg.BatchSize); err != nil {
+	if err := envInt(lookup, "SIPHON_BATCH_SIZE", &cfg.BatchSize); err != nil {
 		return err
 	}
-	if err := envInt("SIPHON_DOWNLOAD_CONCURRENCY", &cfg.DownloadConcurrency); err != nil {
+	if err := envInt(lookup, "SIPHON_DOWNLOAD_CONCURRENCY", &cfg.DownloadConcurrency); err != nil {
 		return err
 	}
-	if err := envSeconds("SIPHON_POLL_INTERVAL_SEC", &cfg.PollInterval); err != nil {
+	if err := envSeconds(lookup, "SIPHON_POLL_INTERVAL_SEC", &cfg.PollInterval); err != nil {
 		return err
 	}
-	if err := envInt("SIPHON_RETRY_ATTEMPTS", &cfg.RetryAttempts); err != nil {
+	if err := envInt(lookup, "SIPHON_RETRY_ATTEMPTS", &cfg.RetryAttempts); err != nil {
 		return err
 	}
-	if err := envSeconds("SIPHON_RETRY_BACKOFF_SEC", &cfg.RetryBackoff); err != nil {
+	if err := envSeconds(lookup, "SIPHON_RETRY_BACKOFF_SEC", &cfg.RetryBackoff); err != nil {
 		return err
 	}
-	if err := envSeconds("SIPHON_DRAIN_TIMEOUT_SEC", &cfg.DrainTimeout); err != nil {
+	if err := envSeconds(lookup, "SIPHON_DRAIN_TIMEOUT_SEC", &cfg.DrainTimeout); err != nil {
 		return err
 	}
-	if err := envSeconds("SIPHON_CONTROL_PLANE_TIMEOUT_SEC", &cfg.ControlPlaneTimeout); err != nil {
+	if err := envSeconds(lookup, "SIPHON_CONTROL_PLANE_TIMEOUT_SEC", &cfg.ControlPlaneTimeout); err != nil {
 		return err
 	}
-	if err := envSeconds("SIPHON_DATA_PLANE_TIMEOUT_SEC", &cfg.DataPlaneTimeout); err != nil {
+	if err := envSeconds(lookup, "SIPHON_DATA_PLANE_TIMEOUT_SEC", &cfg.DataPlaneTimeout); err != nil {
 		return err
 	}
-	if err := envSeconds("SIPHON_HTTP_SINK_TIMEOUT_SEC", &cfg.HTTPSinkTimeout); err != nil {
+	if err := envSeconds(lookup, "SIPHON_HTTP_SINK_TIMEOUT_SEC", &cfg.HTTPSinkTimeout); err != nil {
 		return err
 	}
-	if err := envSeconds("SIPHON_REFRESH_AFTER_SEC", &cfg.RefreshAfter); err != nil {
+	if err := envSeconds(lookup, "SIPHON_REFRESH_AFTER_SEC", &cfg.RefreshAfter); err != nil {
 		return err
 	}
 	return nil
@@ -348,14 +357,14 @@ func (c Config) validateRuntime(errs *[]error) {
 	positiveDuration(errs, "http_sink_timeout", c.HTTPSinkTimeout)
 }
 
-func envText(name string, target *string) {
-	if raw := strings.TrimSpace(os.Getenv(name)); raw != "" {
+func envText(lookup func(string) string, name string, target *string) {
+	if raw := strings.TrimSpace(lookup(name)); raw != "" {
 		*target = raw
 	}
 }
 
-func envInt(name string, target *int) error {
-	raw := strings.TrimSpace(os.Getenv(name))
+func envInt(lookup func(string) string, name string, target *int) error {
+	raw := strings.TrimSpace(lookup(name))
 	if raw == "" {
 		return nil
 	}
@@ -367,8 +376,8 @@ func envInt(name string, target *int) error {
 	return nil
 }
 
-func envInt64(name string, target *int64) error {
-	raw := strings.TrimSpace(os.Getenv(name))
+func envInt64(lookup func(string) string, name string, target *int64) error {
+	raw := strings.TrimSpace(lookup(name))
 	if raw == "" {
 		return nil
 	}
@@ -380,8 +389,8 @@ func envInt64(name string, target *int64) error {
 	return nil
 }
 
-func envSeconds(name string, target *time.Duration) error {
-	raw := strings.TrimSpace(os.Getenv(name))
+func envSeconds(lookup func(string) string, name string, target *time.Duration) error {
+	raw := strings.TrimSpace(lookup(name))
 	if raw == "" {
 		return nil
 	}

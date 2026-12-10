@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"time"
@@ -41,6 +42,31 @@ type Journal struct {
 
 func OpenInSpoolDir(spoolDir string) (*Journal, error) {
 	return Open(filepath.Join(spoolDir, Filename))
+}
+
+// CheckSettled is used with the worker stopped before changing its output layout.
+func CheckSettled(spoolDir string) error {
+	path := filepath.Join(spoolDir, Filename)
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	uri := url.URL{Scheme: "file", Path: filepath.ToSlash(path), RawQuery: "mode=ro"}
+	db, err := sql.Open("sqlite", uri.String())
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	var unfinished int
+	err = db.QueryRow(`SELECT EXISTS (SELECT 1 FROM pending_ack) OR EXISTS (SELECT 1 FROM sink_attempt)`).Scan(&unfinished)
+	if err != nil {
+		return fmt.Errorf("cannot verify the delivery journal: %w", err)
+	}
+	if unfinished != 0 {
+		return fmt.Errorf("deliveries still need confirmation or recovery; let the existing worker settle them before moving output")
+	}
+	return nil
 }
 
 func Open(path string) (*Journal, error) {

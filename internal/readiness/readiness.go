@@ -11,6 +11,7 @@ import (
 	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/config"
 	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/health"
 	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/pendingack"
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/sink"
 )
 
 type ControlPlane interface {
@@ -21,19 +22,39 @@ type DataPlane interface {
 	Readiness(ctx context.Context) (api.SourceIdentity, error)
 }
 
-func Check(ctx context.Context, cfg config.Config, cp ControlPlane, dp DataPlane, source health.Source) (health.Snapshot, error) {
-	checks := map[string]health.CheckState{}
-	checks["spool"] = directoryCheck(cfg.SpoolDir)
-	pendingAckCount := 0
-	pendingSinkAttemptCount := 0
-	checks["pending_ack_journal"], pendingAckCount, pendingSinkAttemptCount = pendingAckJournalCheck(cfg.SpoolDir)
-	if cfg.Sink == config.SinkFile || cfg.Sink == config.SinkDirectory {
+func localChecks(cfg config.Config) (map[string]health.CheckState, int, int) {
+	checks := map[string]health.CheckState{"spool": directoryCheck(cfg.SpoolDir)}
+	journal, pendingAckCount, pendingSinkAttemptCount := pendingAckJournalCheck(cfg.SpoolDir)
+	checks["pending_ack_journal"] = journal
+	if cfg.Sink == config.SinkDirectory && (cfg.Layout.Configured() || cfg.Layout.Shared()) {
+		if err := sink.CheckDirectoryLayout(cfg.FileDir, cfg.Layout); err != nil {
+			checks["file_sink"] = health.CheckFailed
+		} else {
+			checks["file_sink"] = health.CheckOK
+		}
+	} else if cfg.Sink == config.SinkFile || cfg.Sink == config.SinkDirectory {
 		checks["file_sink"] = directoryCheck(cfg.FileDir)
 	} else if cfg.Sink == config.SinkHTTP {
 		checks["http_sink"] = httpSinkCheck(cfg.HTTPSinkURL)
 	} else {
 		checks["config"] = health.CheckFailed
 	}
+	return checks, pendingAckCount, pendingSinkAttemptCount
+}
+
+func Disconnected(cfg config.Config, source health.Source) health.Snapshot {
+	if cfg.Layout.Configured() {
+		cfg.Sink = config.SinkDirectory
+	}
+	checks, pendingAck, pendingSink := localChecks(cfg)
+	checks["control_plane"], checks["data_plane"] = health.CheckFailed, health.CheckUnknown
+	return health.SnapshotFromChecks(source, checks).
+		WithPendingAckCount(pendingAck).
+		WithPendingSinkAttemptCount(pendingSink)
+}
+
+func Check(ctx context.Context, cfg config.Config, cp ControlPlane, dp DataPlane, source health.Source) (health.Snapshot, error) {
+	checks, pendingAckCount, pendingSinkAttemptCount := localChecks(cfg)
 	cpReady, cpErr := cp.Readiness(ctx, cfg.FeedAlias, cfg.DestinationAlias)
 	if cpErr != nil {
 		checks["control_plane"] = health.CheckFailed

@@ -20,6 +20,7 @@ import (
 	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/health"
 	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/install"
 	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/node"
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/observation"
 	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/pendingack"
 	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/readiness"
 	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/sink"
@@ -39,6 +40,7 @@ func main() {
 func run(args []string) error {
 	global := flag.NewFlagSet("stream-miner-siphon", flag.ContinueOnError)
 	configPath := global.String("config", "", "path to YAML config")
+	envPath := global.String("env-file", "", "path to service EnvironmentFile")
 	legacyOnce := global.Bool("once", false, "process one polling batch and exit")
 	legacyReadiness := global.Bool("readiness-check", false, "run readiness check and exit")
 	global.SetOutput(os.Stderr)
@@ -59,14 +61,33 @@ func run(args []string) error {
 	switch command {
 	case "enroll":
 		return runEnroll(*configPath)
+	case "run-manual":
+		status, err := install.Status(context.Background())
+		if err != nil {
+			return err
+		}
+		if status.Installed {
+			return fmt.Errorf("use the installed service")
+		}
+		return runNode(*configPath, *envPath, false)
 	case "run":
-		return runNode(*configPath, false)
+		return runNode(*configPath, *envPath, false)
 	case "once":
-		return runNode(*configPath, true)
+		return runNode(*configPath, *envPath, true)
 	case "readiness-check":
-		return runReadiness(*configPath, true)
+		return runReadiness(*configPath, *envPath, true)
 	case "doctor":
-		return runDoctor(*configPath, remaining)
+		return runDoctor(*configPath, *envPath, remaining)
+	case "tui":
+		return runConsole(*configPath, remaining)
+	case "host":
+		return runHost(remaining)
+	case "configure":
+		return runConfigure(*configPath, remaining)
+	case "doctor-delivery":
+		return runTestDelivery(*configPath, *envPath, remaining)
+	case "update":
+		return runLocalUpdate(*configPath, remaining)
 	case "version":
 		fmt.Println(version)
 		return nil
@@ -80,19 +101,28 @@ func run(args []string) error {
 	}
 }
 
-func runNode(configPath string, once bool) error {
-	local, err := config.LoadLocal(configPath)
+func runNode(configPath, envPath string, once bool) error {
+	local, err := loadSettings(configPath, envPath)
 	if err != nil {
 		return err
 	}
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	release, err := state.AcquireRuntime(local.StatePath)
+	if err != nil {
+		return err
+	}
+	defer release()
+	observer := observation.New(local)
+	logger := slog.New(observation.Handler{Handler: slog.NewJSONHandler(os.Stdout, nil), Observer: observer})
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
+	done := make(chan struct{})
+	go func() { defer close(done); observer.Run(ctx) }()
+	defer func() { stop(); <-done; observer.Flush() }()
 	if once {
-		cfg, _, err := resolveRuntimeConfig(ctx, local)
+		cfg, enrolled, err := resolveRuntimeConfig(ctx, local)
 		if err != nil {
 			return err
 		}
+		observer.Applied(cfg, enrolled.ConfigVersion)
 		runner, err := buildRunner(cfg, logger)
 		if err != nil {
 			return err
@@ -108,6 +138,7 @@ func runNode(configPath string, once bool) error {
 		if err := local.Validate(); err != nil {
 			return err
 		}
+		observer.Applied(local, 0)
 		runner, err := buildRunner(local, logger)
 		if err != nil {
 			return err
@@ -119,15 +150,15 @@ func runNode(configPath string, once bool) error {
 		}
 		return err
 	}
-	err = runManagedForever(ctx, local, logger)
+	err = runManagedForever(ctx, local, logger, observer)
 	if err == context.Canceled {
 		return nil
 	}
 	return err
 }
 
-func runReadiness(configPath string, machineReadable bool) error {
-	local, err := config.LoadLocal(configPath)
+func runReadiness(configPath, envPath string, machineReadable bool) error {
+	local, err := loadSettings(configPath, envPath)
 	if err != nil {
 		return err
 	}
@@ -162,30 +193,22 @@ func runReadiness(configPath string, machineReadable bool) error {
 	return checkErr
 }
 
-func runDoctor(configPath string, args []string) error {
+func runDoctor(configPath, envPath string, args []string) error {
 	flags := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	jsonOutput := flags.Bool("json", false, "emit typed node health JSON")
+	details := flags.Bool("details", false, "emit typed health and local capacity")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	local, err := config.LoadLocal(configPath)
+	local, err := loadSettings(configPath, envPath)
 	if err != nil {
 		return err
 	}
-	cfg, _, err := resolveRuntimeConfig(context.Background(), local)
-	if err != nil {
-		return err
-	}
-	cp, err := client.NewControlPlane(cfg.ControlPlaneURL, cfg.ConsumerToken, cfg.ControlPlaneTimeout)
-	if err != nil {
-		return err
-	}
-	dp, err := client.NewDataPlane(cfg.DataPlaneURL, cfg.ConsumerToken, cfg.DataPlaneTimeout)
-	if err != nil {
-		return err
-	}
-	snapshot, checkErr := readiness.Check(context.Background(), cfg, cp, dp, health.SourceDoctor)
-	if *jsonOutput {
+	diagnostic, checkErr := diagnose(context.Background(), local, health.SourceDoctor)
+	snapshot := diagnostic.Health
+	if *details {
+		_ = json.NewEncoder(os.Stdout).Encode(diagnostic)
+	} else if *jsonOutput {
 		_ = json.NewEncoder(os.Stdout).Encode(snapshot)
 	} else {
 		for key, value := range snapshot.Checks {
@@ -201,20 +224,39 @@ func runEnroll(configPath string) error {
 	if err != nil {
 		return err
 	}
-	if err := cfg.ValidateEnrollment(); err != nil {
+	enrolled, err := enroll(context.Background(), cfg)
+	if err != nil {
 		return err
+	}
+	return json.NewEncoder(os.Stdout).Encode(map[string]any{"status": "enrolled", "node_id": enrolled.NodeID,
+		"node_alias": enrolled.NodeAlias, "consumer_alias": enrolled.ConsumerAlias, "destination": enrolled.Destination,
+		"feed_alias": enrolled.FeedAlias, "config_version": enrolled.ConfigVersion, "state_path": cfg.StatePath, "runtime_token": "saved"})
+}
+
+func enroll(ctx context.Context, cfg config.Config) (state.NodeState, error) {
+	unlock, err := state.AcquireRuntime(cfg.StatePath)
+	if err != nil {
+		return state.NodeState{}, err
+	}
+	defer unlock()
+
+	if _, err := os.Lstat(cfg.StatePath); !os.IsNotExist(err) {
+		return state.NodeState{}, fmt.Errorf("this workspace already has enrollment state or requires access")
+	}
+	if err := cfg.ValidateEnrollment(); err != nil {
+		return state.NodeState{}, err
 	}
 	cp, err := client.NewBootstrapControlPlane(cfg.ControlPlaneURL, cfg.ControlPlaneTimeout)
 	if err != nil {
-		return err
+		return state.NodeState{}, err
 	}
 	runtimeToken, err := generateRuntimeToken()
 	if err != nil {
-		return err
+		return state.NodeState{}, err
 	}
-	result, err := cp.EnrollNode(context.Background(), cfg.EnrollmentToken, runtimeToken, nodeMetadata())
+	result, err := cp.EnrollNode(ctx, cfg.EnrollmentToken, runtimeToken, nodeMetadata())
 	if err != nil {
-		return err
+		return state.NodeState{}, err
 	}
 	runtime := api.NodeRuntimeConfigResponse{
 		Node:             result.Node,
@@ -227,24 +269,13 @@ func runEnroll(configPath string) error {
 		Config:           result.Config,
 	}
 	if _, err := config.ApplyRemoteConfig(cfg, runtimeToken, runtime); err != nil {
-		return err
+		return state.NodeState{}, err
 	}
 	nodeState := stateFromRuntime(runtime, runtimeToken)
 	if err := state.Save(cfg.StatePath, nodeState); err != nil {
-		return err
+		return state.NodeState{}, err
 	}
-	return json.NewEncoder(os.Stdout).Encode(map[string]any{
-		"status":          "enrolled",
-		"node_id":         nodeState.NodeID,
-		"node_alias":      nodeState.NodeAlias,
-		"consumer_alias":  nodeState.ConsumerAlias,
-		"destination":     nodeState.Destination,
-		"feed_alias":      nodeState.FeedAlias,
-		"config_version":  nodeState.ConfigVersion,
-		"state_path":      cfg.StatePath,
-		"runtime_token":   "saved",
-		"refresh_after_s": int(runtime.RefreshAfterSec),
-	})
+	return nodeState, nil
 }
 
 func generateRuntimeToken() (string, error) {
@@ -270,7 +301,7 @@ func buildRunner(cfg config.Config, logger *slog.Logger) (*node.Node, error) {
 	return consumer, nil
 }
 
-func runManagedForever(ctx context.Context, local config.Config, logger *slog.Logger) error {
+func runManagedForever(ctx context.Context, local config.Config, logger *slog.Logger, observer *observation.Observer) error {
 	var running *runningRunner
 	defer func() {
 		if running != nil {
@@ -293,7 +324,10 @@ func runManagedForever(ctx context.Context, local config.Config, logger *slog.Lo
 		case <-nextRefresh.C:
 			cfg, nodeState, err := resolveRuntimeConfig(ctx, local)
 			if err != nil {
-				return err
+				observer.Offline()
+				logger.Warn("siphon_event", "operation", "refresh", "outcome", "error", "reason", connectionProblem(err))
+				nextRefresh.Reset(max(5*time.Second, local.RetryBackoff))
+				continue
 			}
 			if running == nil || nodeState.ConfigVersion != current.ConfigVersion || nodeState.InstallationID != current.InstallationID {
 				if running != nil {
@@ -309,9 +343,10 @@ func runManagedForever(ctx context.Context, local config.Config, logger *slog.Lo
 				running = startRunner(ctx, runner)
 				current = nodeState
 			}
+			observer.Applied(cfg, nodeState.ConfigVersion)
 			nextRefresh.Reset(cfg.RefreshAfter)
 			if err := heartbeat(ctx, cfg, nodeState.InstallationID); err != nil {
-				logger.Warn("export consumer node heartbeat failed", "error", err)
+				logger.Warn("siphon_event", "operation", "heartbeat", "outcome", "error", "reason", connectionProblem(err))
 			}
 		}
 	}
@@ -341,6 +376,10 @@ func (r *runningRunner) stop() error {
 }
 
 func resolveRuntimeConfig(ctx context.Context, local config.Config) (config.Config, state.NodeState, error) {
+	return fetchRuntimeConfig(ctx, local, true)
+}
+
+func fetchRuntimeConfig(ctx context.Context, local config.Config, persist bool) (config.Config, state.NodeState, error) {
 	if local.HasRuntimeConfig() {
 		if err := local.Validate(); err != nil {
 			return config.Config{}, state.NodeState{}, err
@@ -370,7 +409,7 @@ func resolveRuntimeConfig(ctx context.Context, local config.Config) (config.Conf
 		return config.Config{}, state.NodeState{}, err
 	}
 	nextState := stateFromRuntime(runtime, nodeState.RuntimeToken)
-	if nodeStateChanged(nodeState, nextState) {
+	if persist && nodeStateChanged(nodeState, nextState) {
 		if err := state.Save(local.StatePath, nextState); err != nil {
 			return config.Config{}, state.NodeState{}, err
 		}
@@ -482,7 +521,7 @@ func buildDependencies(cfg config.Config) (
 func buildSink(cfg config.Config) (sink.Sink, error) {
 	switch cfg.Sink {
 	case config.SinkDirectory:
-		return sink.NewDirectory(cfg.FileDir, cfg.MaxObjectSizeBytes)
+		return sink.NewDirectoryWithLayout(cfg.FileDir, cfg.MaxObjectSizeBytes, cfg.Layout)
 	case config.SinkFile:
 		return sink.NewFile(cfg.FileDir)
 	case config.SinkHTTP:
@@ -495,11 +534,17 @@ func buildSink(cfg config.Config) (sink.Sink, error) {
 func printHelp() {
 	fmt.Println(strings.TrimSpace(`
 Usage:
+  stream-miner-siphon [--config node.yaml] tui [--lang en|ru]
   stream-miner-siphon [--config node.yaml] enroll
   stream-miner-siphon [--config node.yaml] run
   stream-miner-siphon [--config node.yaml] once
   stream-miner-siphon [--config node.yaml] readiness-check
-  stream-miner-siphon [--config node.yaml] doctor [--json]
+  stream-miner-siphon [--config node.yaml] doctor [--json|--details]
+  stream-miner-siphon [--config node.yaml] doctor-delivery
+  stream-miner-siphon [--config node.yaml] configure --root DIR --template TEMPLATE --existing reject|replace --access private|group
+  stream-miner-siphon [--config node.yaml] update --artifact PATH_OR_URL --sha256 DIGEST [--apply]
+  stream-miner-siphon host status|inspect|doctor|test-delivery|logs
+  stream-miner-siphon host start|stop|restart|enable|disable|remove|recover-update
   stream-miner-siphon version
   stream-miner-siphon install-systemd --env /etc/stream-miner/siphon.env
 
