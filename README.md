@@ -379,6 +379,9 @@ rotates eligible sources in a shared feed/destination, oldest delivery within
 each source, skipping full subscription policies. Once the sink accepts a
 payload and SQLite records acceptance durably, its download slot becomes
 available. ACKs collect up to 32 records or 15 ms from the first record.
+Readiness, recovery and claim/grant requests run in one bounded admission
+stage while the pool processes download and ACK completions. Shutdown cancels
+and joins that stage before draining active transfers.
 At most 32 additional completed transfers await ACK alongside the download
 slots. A partial response retains unresolved journal entries for recovery.
 Responses must account for every requested delivery exactly once before any

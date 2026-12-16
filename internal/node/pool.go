@@ -123,61 +123,23 @@ func (n *Node) RunForever(ctx context.Context) error {
 		}
 		nextPoll = backoffUntil
 	}
-	for ctx.Err() == nil {
-		if free() > 0 && !time.Now().Before(nextPoll) {
-			stopWait()
-			identity, pending, err := n.preparePoll(ctx, source, activeIDs)
-			if err != nil {
-				cancel()
-				return err
-			}
-			var result RunOnceResult
-			if identity != "" {
-				source = identity
-				if acks == nil {
-					acks = n.startAcks(work, source, completed)
-				}
-				if pending.RetryAfterSec != nil {
-					backoffUntil = later(backoffUntil, time.Now().Add(withJitter(retryAfterDuration(pending.RetryAfterSec))))
-					nextPoll = backoffUntil
-					continue
-				}
-				jobs, admitted := n.claimTransfers(ctx, source, min(n.cfg.BatchSize, free()))
-				result = admitted
-				for _, job := range jobs {
-					if activeIDs[claimedDeliveryID(job.claim)] {
-						cancel()
-						return api.ProtocolError{Message: "delivery was claimed again while its previous transfer remained active"}
-					}
-					active++
-					downloads++
-					activeIDs[claimedDeliveryID(job.claim)] = true
-					go n.runTransfer(work, job, completed, acks)
-				}
-			} else {
-				result = pending
-			}
-			delay := retryAfterDuration(result.RetryAfterSec)
-			if delay > 0 {
-				delay = withJitter(delay)
-				backoffUntil = later(backoffUntil, time.Now().Add(delay))
-			} else if result.Seen == 0 {
-				delay = n.cfg.PollInterval
-				if source != "" && !time.Now().Before(backoffUntil) {
-					waitCtx, cancelWait := context.WithCancel(ctx)
-					waitCancel = cancelWait
-					resultCh := make(chan error, 1)
-					waitResult = resultCh
-					go func(source api.InstallationID) {
-						resultCh <- n.cp.WaitForDeliveries(waitCtx, source, n.cfg.FeedAlias,
-							n.cfg.DestinationAlias, min(n.cfg.PollInterval, maxDeliveryWait))
-					}(source)
-				}
-			}
-			nextPoll = later(time.Now().Add(delay), backoffUntil)
+	admissionCtx, cancelAdmission := context.WithCancel(ctx)
+	defer cancelAdmission()
+	var admitting chan admissionResult
+	defer func() {
+		cancelAdmission()
+		if admitting != nil {
+			<-admitting
 		}
+	}()
+	for ctx.Err() == nil {
+		if admitting == nil && free() > 0 && !time.Now().Before(nextPoll) {
+			stopWait()
+			admitting = n.startAdmission(admissionCtx, source, activeIDs, min(n.cfg.BatchSize, free()))
+		}
+
 		delay := time.Until(nextPoll)
-		if free() == 0 {
+		if free() == 0 || admitting != nil {
 			delay = n.cfg.PollInterval
 		}
 		if delay < 0 {
@@ -200,6 +162,48 @@ func (n *Node) RunForever(ctx context.Context) error {
 					nextPoll = later(nextPoll, backoffUntil)
 				}
 			}
+		case admission := <-admitting:
+			timer.Stop()
+			admitting = nil
+			if admission.err != nil {
+				cancel()
+				return admission.err
+			}
+			if admission.source != "" {
+				source = admission.source
+				if acks == nil {
+					acks = n.startAcks(work, source, completed)
+				}
+				for _, job := range admission.jobs {
+					id := claimedDeliveryID(job.claim)
+					if activeIDs[id] {
+						cancel()
+						return api.ProtocolError{Message: "delivery was claimed again while its previous transfer remained active"}
+					}
+					active++
+					downloads++
+					activeIDs[id] = true
+					go n.runTransfer(work, job, completed, acks)
+				}
+			}
+			delay := retryAfterDuration(admission.result.RetryAfterSec)
+			if delay > 0 {
+				delay = withJitter(delay)
+				backoffUntil = later(backoffUntil, time.Now().Add(delay))
+			} else if admission.result.Seen == 0 {
+				delay = n.cfg.PollInterval
+				if source != "" && !time.Now().Before(backoffUntil) {
+					waitCtx, cancelWait := context.WithCancel(ctx)
+					waitCancel = cancelWait
+					resultCh := make(chan error, 1)
+					waitResult = resultCh
+					identity := source
+					go func() {
+						resultCh <- n.cp.WaitForDeliveries(waitCtx, identity, n.cfg.FeedAlias, n.cfg.DestinationAlias, min(n.cfg.PollInterval, maxDeliveryWait))
+					}()
+				}
+			}
+			nextPoll = later(time.Now().Add(delay), backoffUntil)
 		case item := <-completed:
 			timer.Stop()
 			account(item)

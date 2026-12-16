@@ -292,3 +292,49 @@ func TestPoolReceivesNewWorkDuringIdleWaitAndJoinsWaitOnShutdown(t *testing.T) {
 		t.Fatal("node waited for polling timer despite wakeup")
 	}
 }
+
+type blockingReadinessControlPlane struct {
+	poolControlPlane
+	readinessCalls atomic.Int32
+	waiting        chan struct{}
+}
+
+func (p *blockingReadinessControlPlane) Readiness(ctx context.Context, feed, destination string) (api.ConsumerReadiness, error) {
+	if p.readinessCalls.Add(1) > 1 {
+		close(p.waiting)
+		<-ctx.Done()
+		return api.ConsumerReadiness{}, ctx.Err()
+	}
+	return p.fakeCP.Readiness(ctx, feed, destination)
+}
+
+func TestPoolCancellationJoinsOutstandingAdmission(t *testing.T) {
+	body := []byte("payload")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(body) }))
+	defer server.Close()
+	cp := &blockingReadinessControlPlane{poolControlPlane: poolControlPlane{total: 1, acked: make(chan int, 4)}, waiting: make(chan struct{})}
+	writer, err := sink.NewFile(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	consumer := newTestNode(t, cp, poolDataPlane{url: server.URL, grant: testGrant(body), client: server.Client()}, writer)
+	consumer.cfg.DownloadConcurrency = 1
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- consumer.RunForever(ctx) }()
+	select {
+	case <-cp.waiting:
+	case <-time.After(2 * time.Second):
+		t.Fatal("second admission did not start")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("stop result %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("admission goroutine was not joined")
+	}
+}
