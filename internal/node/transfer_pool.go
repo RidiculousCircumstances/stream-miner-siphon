@@ -3,10 +3,18 @@ package node
 import (
 	"context"
 	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/api"
+	"sync"
 	"time"
 )
 
 type transferPool struct {
+	batch, negotiated          bool
+	streams                    int
+	ready                      []transfer
+	objectBytes                map[int]int64
+	downloadBytes              int64
+	sinkCredits                chan struct{}
+	batchWait                  sync.WaitGroup
 	node                       *Node
 	work                       context.Context
 	cancel                     context.CancelFunc
@@ -29,14 +37,21 @@ type transferPool struct {
 func newTransferPool(n *Node, ctx context.Context) *transferPool {
 	work, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	admission, cancelAdmission := context.WithCancel(ctx)
-	return &transferPool{node: n, work: work, cancel: cancel, admission: admission, cancelAdmission: cancelAdmission, completed: make(chan claimResult, n.cfg.DownloadConcurrency), activeIDs: make(map[int]bool)}
+	return &transferPool{node: n, work: work, cancel: cancel, admission: admission, cancelAdmission: cancelAdmission, completed: make(chan claimResult, n.cfg.DownloadConcurrency), activeIDs: make(map[int]bool), objectBytes: make(map[int]int64), sinkCredits: make(chan struct{}, n.cfg.DownloadConcurrency)}
 }
 
 func (p *transferPool) free() int {
+	if !p.negotiated && p.node.cfg.DownloadBatchSize > 0 {
+		return min(p.node.cfg.DownloadConcurrency-p.downloads-p.pending, p.node.cfg.PrefetchCount-p.active)
+	}
+	if p.batch {
+		return min(p.node.cfg.PrefetchCount-p.pending-p.downloads, p.node.cfg.PrefetchCount+ackBatchLimit-p.active)
+	}
 	return min(p.node.cfg.DownloadConcurrency-p.downloads-p.pending, p.node.cfg.DownloadConcurrency+ackBatchLimit-p.active)
 }
 
 func (p *transferPool) schedule() {
+	p.dispatchReady()
 	if p.granting == nil && len(p.awaitingGrants) > 0 && !time.Now().Before(p.backoffUntil) {
 		claims := p.awaitingGrants[0]
 		p.awaitingGrants = p.awaitingGrants[1:]
@@ -53,6 +68,9 @@ func (p *transferPool) admit(outcome admissionResult) error {
 		return outcome.err
 	}
 	if outcome.source != "" {
+		if err := p.negotiateBatch(outcome.source); err != nil {
+			return err
+		}
 		p.source = outcome.source
 		if p.acks == nil {
 			p.acks = p.node.startAcks(p.work, p.source, p.completed)
@@ -85,9 +103,13 @@ func (p *transferPool) granted(outcome grantAdmission) {
 	accepted := make(map[int]bool, len(outcome.jobs))
 	for _, job := range outcome.jobs {
 		accepted[claimedDeliveryID(job.claim)] = true
-		p.pending--
-		p.downloads++
-		go p.node.runTransfer(p.work, job, p.completed, p.acks)
+		if p.batch {
+			p.ready = append(p.ready, job)
+		} else {
+			p.pending--
+			p.downloads++
+			go p.node.runTransfer(p.work, job, p.completed, p.acks)
+		}
 	}
 	for _, claim := range outcome.claims {
 		id := claimedDeliveryID(claim)
@@ -101,11 +123,21 @@ func (p *transferPool) granted(outcome grantAdmission) {
 }
 
 func (p *transferPool) complete(item claimResult) {
+	if item.streamDone {
+		p.streams--
+		return
+	}
 	if item.parked {
+		if p.batch {
+			p.releaseBody(item.deliveryID)
+		}
 		p.downloads--
 		return
 	}
 	if item.ack == nil {
+		if p.batch {
+			p.releaseBody(item.deliveryID)
+		}
 		p.downloads--
 	}
 	p.active--
@@ -177,6 +209,8 @@ func (p *transferPool) close(ctx context.Context) {
 		<-p.granting
 	}
 	p.node.awaitTransfers(ctx, p.cancel, p.completed, p.active-p.pending, RunOnceResult{})
+	p.cancel()
+	p.batchWait.Wait()
 	if p.acks != nil {
 		p.acks.close()
 	}

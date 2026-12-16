@@ -192,3 +192,9 @@ func (format DatasetFormat) Validate() error {
 	}
 	return nil
 }
+
+// BatchDownloadItem binds one existing grant to its opaque delivery identity.
+type BatchDownloadItem struct {
+	DeliveryID int
+	Grant      DownloadGrant
+}

@@ -19,10 +19,14 @@ const (
 	SinkHTTP      = "http"
 	SinkDirectory = "directory"
 
-	DefaultMaxObjectSizeBytes  = int64(1024 * 1024 * 1024)
-	DefaultSpoolMaxBytes       = int64(10 * 1024 * 1024 * 1024)
-	DefaultDownloadConcurrency = 4
-	MaxDownloadConcurrency     = 32
+	DefaultMaxObjectSizeBytes        = int64(1024 * 1024 * 1024)
+	DefaultSpoolMaxBytes             = int64(10 * 1024 * 1024 * 1024)
+	DefaultDownloadConcurrency       = 4
+	MaxDownloadConcurrency           = 32
+	MaxDownloadBatchSize             = 32
+	DefaultPrefetchCount             = 32
+	DefaultPrefetchBytes       int64 = 32 * 1024 * 1024
+	MaxPrefetchBytes           int64 = 64 * 1024 * 1024
 )
 
 type Config struct {
@@ -44,6 +48,9 @@ type Config struct {
 	SpoolMaxBytes       int64         `yaml:"spool_max_bytes"`
 	BatchSize           int           `yaml:"batch_size"`
 	DownloadConcurrency int           `yaml:"download_concurrency"`
+	DownloadBatchSize   int           `yaml:"download_batch_size"`
+	PrefetchCount       int           `yaml:"prefetch_count"`
+	PrefetchBytes       int64         `yaml:"prefetch_bytes"`
 	PollInterval        time.Duration `yaml:"poll_interval_sec"`
 	RetryAttempts       int           `yaml:"retry_attempts"`
 	RetryBackoff        time.Duration `yaml:"retry_backoff_sec"`
@@ -73,6 +80,9 @@ type fileConfig struct {
 	SpoolMaxBytes          *int64 `yaml:"spool_max_bytes"`
 	BatchSize              *int   `yaml:"batch_size"`
 	DownloadConcurrency    *int   `yaml:"download_concurrency"`
+	DownloadBatchSize      *int   `yaml:"download_batch_size"`
+	PrefetchCount          *int   `yaml:"prefetch_count"`
+	PrefetchBytes          *int64 `yaml:"prefetch_bytes"`
 	PollIntervalSec        *int64 `yaml:"poll_interval_sec"`
 	RetryAttempts          *int   `yaml:"retry_attempts"`
 	RetryBackoffSec        *int64 `yaml:"retry_backoff_sec"`
@@ -123,6 +133,7 @@ func defaults() Config {
 		SpoolMaxBytes:       DefaultSpoolMaxBytes,
 		BatchSize:           20,
 		DownloadConcurrency: DefaultDownloadConcurrency,
+		PrefetchCount:       DefaultPrefetchCount, PrefetchBytes: DefaultPrefetchBytes,
 		PollInterval:        5 * time.Second,
 		RetryAttempts:       3,
 		RetryBackoff:        time.Second,
@@ -188,6 +199,15 @@ func mergeFile(cfg *Config, path string) error {
 	}
 	if parsed.BatchSize != nil {
 		cfg.BatchSize = *parsed.BatchSize
+	}
+	if parsed.DownloadBatchSize != nil {
+		cfg.DownloadBatchSize = *parsed.DownloadBatchSize
+	}
+	if parsed.PrefetchCount != nil {
+		cfg.PrefetchCount = *parsed.PrefetchCount
+	}
+	if parsed.PrefetchBytes != nil {
+		cfg.PrefetchBytes = *parsed.PrefetchBytes
 	}
 	if parsed.DownloadConcurrency != nil {
 		cfg.DownloadConcurrency = *parsed.DownloadConcurrency
@@ -345,6 +365,12 @@ func (c Config) validateRuntime(errs *[]error) {
 	positiveInt64(errs, "max_object_size_bytes", c.MaxObjectSizeBytes)
 	positiveInt64(errs, "spool_max_bytes", c.SpoolMaxBytes)
 	positiveInt(errs, "batch_size", c.BatchSize)
+	if c.DownloadBatchSize < 0 || c.DownloadBatchSize > MaxDownloadBatchSize {
+		*errs = append(*errs, fmt.Errorf("download_batch_size must be between 0 and 32"))
+	}
+	if c.DownloadBatchSize > 0 && (c.PrefetchCount < c.DownloadBatchSize || c.PrefetchCount > MaxDownloadBatchSize || c.PrefetchBytes < 1 || c.PrefetchBytes > MaxPrefetchBytes) {
+		*errs = append(*errs, fmt.Errorf("batch prefetch requires bounded count up to 32 and bytes up to 64 MiB"))
+	}
 	if c.DownloadConcurrency < 1 || c.DownloadConcurrency > MaxDownloadConcurrency {
 		*errs = append(*errs, fmt.Errorf("download_concurrency must be between 1 and %d", MaxDownloadConcurrency))
 	}

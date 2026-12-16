@@ -20,7 +20,18 @@ func (n *Node) RunOnce(ctx context.Context) (RunOnceResult, error) {
 	if err != nil || source == "" || pending.Progressed > 0 || pending.RetryAfterSec != nil {
 		return pending, err
 	}
-	jobs, result := n.claimTransfers(ctx, source, min(n.cfg.BatchSize, n.cfg.DownloadConcurrency))
+	batch, err := n.batchDownloadEnabled(ctx, source)
+	if err != nil {
+		return pending, err
+	}
+	limit := min(n.cfg.BatchSize, n.cfg.DownloadConcurrency)
+	if batch {
+		limit = min(n.cfg.BatchSize, n.cfg.PrefetchCount)
+	}
+	jobs, result := n.claimTransfers(ctx, source, limit)
+	if batch {
+		return n.runBatchOnce(ctx, source, jobs, result), nil
+	}
 	completed := make(chan claimResult, len(jobs))
 	work, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancel()
@@ -39,7 +50,7 @@ func (n *Node) runTransfer(ctx context.Context, job transfer, completed chan<- c
 	}
 	result.deliveryID = claimedDeliveryID(job.claim)
 	if result.ack != nil {
-		completed <- claimResult{parked: true}
+		completed <- claimResult{parked: true, deliveryID: result.deliveryID}
 		acks.input <- result
 		return
 	}
@@ -58,7 +69,7 @@ func (n *Node) awaitTransfers(ctx context.Context, cancel context.CancelFunc, co
 	for active > 0 {
 		select {
 		case item := <-completed:
-			if item.parked {
+			if item.parked || item.streamDone {
 				continue
 			}
 			active--

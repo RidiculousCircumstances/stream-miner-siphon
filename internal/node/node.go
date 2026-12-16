@@ -74,6 +74,7 @@ type RunOnceResult struct {
 }
 
 type claimResult struct {
+	streamDone    bool
 	parked        bool
 	retryDownload bool
 	deliveryID    int
@@ -164,6 +165,11 @@ func (n *Node) claimDeliveries(ctx context.Context, source api.InstallationID, l
 		n.logOperation("claim", "error", failureReason(err), 0)
 		return nil, RunOnceResult{RetryAfterSec: apiRetryAfter(err)}
 	}
+	if len(claimBatch.Claims) > limit {
+		n.logOperation("claim", "error", reasonProcessing, 0)
+		after := defaultRetryAfterSec
+		return nil, RunOnceResult{RetryAfterSec: &after}
+	}
 	for _, item := range claimBatch.Errors {
 		n.logOperation("claim", "error", batchFailureReason(item), item.DeliveryID)
 	}
@@ -194,6 +200,12 @@ func (n *Node) grantTransfers(ctx context.Context, source api.InstallationID, cl
 	if err != nil {
 		n.logOperation("grant", "error", failureReason(err), 0)
 		return nil, RunOnceResult{Seen: len(claims), RetryAfterSec: apiRetryAfter(err)}
+	}
+
+	if !validGrantBatch(grantItems, grantBatch) {
+		n.logOperation("grant", "error", reasonProcessing, 0)
+		after := defaultRetryAfterSec
+		return nil, RunOnceResult{Seen: len(claims), RetryAfterSec: &after}
 	}
 
 	grantsByDelivery := map[int]api.DownloadGrant{}

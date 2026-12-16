@@ -407,6 +407,32 @@ pool before starting its replacement.
 Directory mode supports Linux and macOS. Windows experimental builds retain
 file/HTTP modes.
 
+### Opt in to grouped raw downloads
+
+Set `download_batch_size` in local YAML to 1–32 (default 0 disables grouped
+transport). A value of 1 selects the framed protocol with one object. The node
+negotiates support with the configured Data Plane before downloading; a server
+without this capability uses individual downloads. Connection, authorization,
+source identity and integrity failures remain errors.
+
+`prefetch_count` defaults to 32 and bounds prepared plus downloading objects,
+independently of HTTP stream and sink concurrency. It must be at least the group
+size and at most 32. `prefetch_bytes` defaults to 33554432 bytes and may be at
+most 67108864; the body reservations share this limit. Each HTTP group contains
+at most 32 raw objects and 32 MiB. At most 32 additional durable completions
+await ACK. These local settings remain in force after managed config refresh;
+the managed download concurrency and spool limits still apply.
+
+File and HTTP sinks support grouped raw objects. Directory archives and large
+objects retain their individual download path; Range and S3 storage behavior
+remain the server's existing contract. A group starts with available objects
+without waiting to fill. An interrupted group retains already verified and
+durably accepted objects; retries download only unfinished objects with their
+original claims and grants. Lost ACKs retry ACK from the durable journal.
+The legacy transfer-slot description above applies when grouped transport is
+disabled or unavailable. Increase prefetch only after checking measured sink
+latency, deadlines, disk capacity and memory.
+
 ## Local Safety Model
 
 - Linux/systemd installs run as the dedicated `stream-miner-siphon` user.
