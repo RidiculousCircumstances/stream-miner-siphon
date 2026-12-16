@@ -376,8 +376,13 @@ metadata while retaining all output. Lost ACK repeats only ACK.
 slots (default 4). Managed nodes expose the same field in Runtime policy.
 `batch_size` limits one claim request; only free slots are claimed. The platform
 rotates eligible sources in a shared feed/destination, oldest delivery within
-each source, skipping full subscription policies. A completed transfer ACKs
-independently and immediately frees a slot while slow transfers continue.
+each source, skipping full subscription policies. Once the sink accepts a
+payload and SQLite records acceptance durably, its download slot becomes
+available. ACKs collect up to 32 records or 15 ms from the first record.
+At most 32 additional completed transfers await ACK alongside the download
+slots. A partial response retains unresolved journal entries for recovery.
+Responses must account for every requested delivery exactly once before any
+journal entries are removed. Slow downloads continue while ACKs accumulate.
 
 File/HTTP payload sizes are reserved against total spool capacity before IO;
 directory mode streams to disk without a TAR spool, so provision disk space
