@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"sync"
 	"testing"
 	"time"
@@ -89,6 +90,8 @@ func TestBatchPoolRetainsExactGroupAcross429AndDrainsDurableSink(t *testing.T) {
 		t.Fatal(err)
 	}
 	n := newTestNode(t, cp, dp, writer)
+	var batchLog bytes.Buffer
+	n.logger = slog.New(slog.NewJSONHandler(&batchLog, nil))
 	n.cfg.DownloadConcurrency = 2
 	n.cfg.DownloadBatchSize = 8
 	n.cfg.PrefetchCount = 16
@@ -103,6 +106,16 @@ func TestBatchPoolRetainsExactGroupAcross429AndDrainsDurableSink(t *testing.T) {
 		case <-done:
 		case <-time.After(3 * time.Second):
 			t.Error("batch workers did not join")
+			return
+		}
+		events := batchEvents(t, &batchLog)
+		audited, retried := 0, false
+		for _, row := range events {
+			audited += int(row["audited_objects"].(float64))
+			retried = retried || row["open_attempts"].(float64) == 2
+		}
+		if audited != 32 || !retried {
+			t.Errorf("batch stream observation audited=%d retried=%v", audited, retried)
 		}
 	}()
 	seen := map[int]bool{}
@@ -135,6 +148,8 @@ func TestBatchCutNineteenRetriesOnlyUnfinishedObjectsAndAcknowledgesAll(t *testi
 		t.Fatal(err)
 	}
 	n := newTestNode(t, cp, dp, writer)
+	var batchLog bytes.Buffer
+	n.logger = slog.New(slog.NewJSONHandler(&batchLog, nil))
 	n.cfg.RetryAttempts = 2
 	n.cfg.BatchSize = 32
 	n.cfg.DownloadConcurrency = 1
@@ -157,8 +172,42 @@ func TestBatchCutNineteenRetriesOnlyUnfinishedObjectsAndAcknowledgesAll(t *testi
 			t.Fatalf("completed sink effect replayed for %d", id)
 		}
 	}
+	events := batchEvents(t, &batchLog)
+	if len(events) != 2 || events[0]["decoded"] != false || events[0]["audited_objects"] != float64(18) || events[1]["decoded"] != true || events[1]["audited_objects"] != float64(14) {
+		t.Fatalf("partial stream observations lost original outcomes: %v", events)
+	}
+	if events[0]["requested_objects"] != float64(32) || events[0]["requested_bytes"] != float64(32*len(body)) {
+		t.Fatalf("wrong occupancy: %v", events[0])
+	}
+	if _, exists := events[1]["reason"]; exists {
+		t.Fatalf("successful decode has an error reason: %v", events[1])
+	}
 	count, err := n.journal.Count()
 	if err != nil || count != 0 {
 		t.Fatalf("pending journal count=%d err=%v", count, err)
 	}
+}
+
+func batchEvents(t *testing.T, output *bytes.Buffer) []map[string]any {
+	t.Helper()
+	events := []map[string]any{}
+	for _, line := range bytes.Split(bytes.TrimSpace(output.Bytes()), []byte("\n")) {
+		var row map[string]any
+		if err := json.Unmarshal(line, &row); err != nil {
+			t.Fatal(err)
+		}
+		if row["msg"] != batchObservationEvent {
+			continue
+		}
+		if row["framing"] != batchstream.Magic || row["open_attempts"].(float64) < 1 || row["elapsed_ms"].(float64) < 0 {
+			t.Fatalf("invalid batch observation: %v", row)
+		}
+		for _, secret := range []string{"ticket", "grant", "headers", "body", "consumer_token"} {
+			if _, exists := row[secret]; exists {
+				t.Fatalf("batch observation exposes %s", secret)
+			}
+		}
+		events = append(events, row)
+	}
+	return events
 }

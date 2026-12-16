@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"time"
 
 	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/api"
 	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/batchstream"
@@ -60,8 +61,12 @@ func (n *Node) runBatch(ctx context.Context, jobs []transfer, completed chan<- c
 		jobs = retryJobs
 	}
 }
-func (n *Node) batchAttempt(ctx context.Context, jobs []transfer, completed chan<- claimResult, acks *ackQueue, credits chan struct{}) (*batchReceiver, error) {
-	receiver := &batchReceiver{node: n, ctx: ctx, jobs: map[int]transfer{}, writers: map[int]*io.PipeWriter{}, terminal: map[int]bool{}, refused: map[int]bool{}, failed: make(chan claimResult, len(jobs)), completed: completed, acks: acks, sinkCredits: credits}
+func (n *Node) batchAttempt(ctx context.Context, jobs []transfer, completed chan<- claimResult, acks *ackQueue, credits chan struct{}) (receiver *batchReceiver, attemptErr error) {
+	receiver = &batchReceiver{node: n, ctx: ctx, jobs: map[int]transfer{}, writers: map[int]*io.PipeWriter{}, terminal: map[int]bool{}, refused: map[int]bool{}, failed: make(chan claimResult, len(jobs)), completed: completed, acks: acks, sinkCredits: credits}
+	started := time.Now()
+	openedAttempts := 0
+	defer func() { n.logBatchAttempt(jobs, receiver, openedAttempts, started, attemptErr) }()
+
 	expected := map[int]batchstream.Expected{}
 	items := make([]api.BatchDownloadItem, 0, len(jobs))
 	for _, job := range jobs {
@@ -71,8 +76,10 @@ func (n *Node) batchAttempt(ctx context.Context, jobs []transfer, completed chan
 		items = append(items, api.BatchDownloadItem{DeliveryID: id, Grant: job.grant})
 	}
 	earliest := earliestBatchGrant(jobs)
+	openedAttempts++
 	body, err := n.dp.(batchPlane).OpenBatch(ctx, items)
 	for err != nil && rateLimitedDownload(err) && n.waitDownloadRetry(ctx, earliest, apiRetryAfter(err)) {
+		openedAttempts++
 		body, err = n.dp.(batchPlane).OpenBatch(ctx, items)
 	}
 	if err != nil {

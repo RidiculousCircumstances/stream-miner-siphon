@@ -415,6 +415,15 @@ negotiates support with the configured Data Plane before downloading; a server
 without this capability uses individual downloads. Connection, authorization,
 source identity and integrity failures remain errors.
 
+Each attempted framed stream emits a bounded `siphon_download_batch` event with
+`framing=SMEXBAT1`, requested object/byte counts, open attempts (including429),
+decode outcome, audited/refused object counts and elapsed milliseconds. No
+tickets, headers or bodies are logged. Audited objects describe valid per-object
+End frames; they do not imply sink persistence or Export ACK. Use the existing
+sink and ACK events/journal for those boundaries. Unfinished objects in a cut
+stream remain retryable, and a successful decode is distinct from a partial
+stream with earlier audited objects.
+
 `prefetch_count` defaults to 32 and bounds prepared plus downloading objects,
 independently of HTTP stream and sink concurrency. It must be at least the group
 size and at most 32. `prefetch_bytes` defaults to 33554432 bytes and may be at

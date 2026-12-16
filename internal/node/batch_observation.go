@@ -1,0 +1,27 @@
+package node
+
+import (
+	"time"
+
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/batchstream"
+)
+
+const batchObservationEvent = "siphon_download_batch"
+
+func (n *Node) logBatchAttempt(jobs []transfer, receiver *batchReceiver, openedAttempts int, started time.Time, err error) {
+	var requestedBytes int64
+	for _, job := range jobs {
+		requestedBytes += job.grant.SizeBytes
+	}
+	attrs := []any{
+		"framing", batchstream.Magic,
+		"requested_objects", len(jobs), "requested_bytes", requestedBytes,
+		"open_attempts", openedAttempts, "decoded", err == nil,
+		"audited_objects", receiver.audited, "refused_objects", len(receiver.refused),
+		"elapsed_ms", float64(time.Since(started).Microseconds()) / 1000,
+	}
+	if err != nil {
+		attrs = append(attrs, "reason", failureReason(err))
+	}
+	n.logger.Info(batchObservationEvent, attrs...)
+}

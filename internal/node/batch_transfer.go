@@ -57,6 +57,7 @@ type batchReceiver struct {
 	ctx         context.Context
 	jobs        map[int]transfer
 	writers     map[int]*io.PipeWriter
+	audited     int
 	terminal    map[int]bool
 	refused     map[int]bool
 	failed      chan claimResult
@@ -95,7 +96,11 @@ func (r *batchReceiver) Open(id int) (io.Writer, error) {
 	}()
 	return writer, nil
 }
-func (r *batchReceiver) Complete(id int) error { r.terminal[id] = true; return r.writers[id].Close() }
+func (r *batchReceiver) Complete(id int) error {
+	r.terminal[id] = true
+	r.audited++
+	return r.writers[id].Close()
+}
 func (r *batchReceiver) Refuse(id int, reason string) error {
 	r.terminal[id] = true
 	r.refused[id] = true
