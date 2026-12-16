@@ -74,6 +74,7 @@ type RunOnceResult struct {
 }
 
 type claimResult struct {
+	parked        bool
 	deliveryID    int
 	progressed    bool
 	ack           *api.AckBatchItemRequest
@@ -343,10 +344,17 @@ func (n *Node) ackPendingRecordsBatch(ctx context.Context, source api.Installati
 		n.logOperation("ack", "error", failureReason(err), 0)
 		return RunOnceResult{RetryAfterSec: apiRetryAfter(err)}
 	}
+	if !validAckResponse(requests, batch) {
+		n.logOperation("ack", "error", reasonProcessing, 0)
+		return RunOnceResult{}
+	}
 	progressed := 0
 	retryAfter := maxBatchRetryAfter(batch.Errors)
 	for _, delivery := range batch.Deliveries {
-		_ = n.journal.Delete(source, delivery.ID)
+		if err := n.journal.Delete(source, delivery.ID); err != nil {
+			n.logOperation("ack", "error", failureReason(err), delivery.ID)
+			continue
+		}
 		n.logOperation("ack", "success", "", delivery.ID)
 		progressed++
 	}
@@ -378,10 +386,17 @@ func (n *Node) ackCompletedBatch(ctx context.Context, source api.InstallationID,
 		n.logOperation("ack", "error", failureReason(err), 0)
 		return RunOnceResult{RetryAfterSec: apiRetryAfter(err)}
 	}
+	if !validAckResponse(requests, batch) {
+		n.logOperation("ack", "error", reasonProcessing, 0)
+		return RunOnceResult{}
+	}
 	progressed := 0
 	retryAfter := maxBatchRetryAfter(batch.Errors)
 	for _, delivery := range batch.Deliveries {
-		_ = n.journal.Delete(source, delivery.ID)
+		if err := n.journal.Delete(source, delivery.ID); err != nil {
+			n.logOperation("ack", "error", failureReason(err), delivery.ID)
+			continue
+		}
 		n.logOperation("ack", "success", "", delivery.ID)
 		progressed++
 	}

@@ -27,7 +27,7 @@ func TestRunOnceProcessesClaimThroughAck(t *testing.T) {
 		claimBatch: api.ClaimBatchResponse{
 			Claims: []api.ClaimedDelivery{{Envelope: &envelope, ClaimToken: "claim-1"}},
 		},
-		ackBatch: api.AckBatchResponse{Deliveries: []api.Delivery{envelope.Delivery}},
+		ackBatch: api.AckBatchResponse{Deliveries: []api.Delivery{{ID: envelope.Delivery.ID, Status: "acked"}}},
 	}
 	dp := &fakeDP{grantBatch: api.DownloadGrantBatchResponse{
 		Grants: []api.DownloadGrantBatchItem{{DeliveryID: 1, Grant: grant}},
@@ -256,7 +256,7 @@ func TestRunOnceReplaysSinkWriteWhenJournalCompletionFailsAfterSink(t *testing.T
 	t.Cleanup(func() { _ = recovered.Close() })
 	writer.onWrite = nil
 	cp.claimBatch.Claims[0].ClaimToken = "new-claim"
-	cp.ackBatch = api.AckBatchResponse{Deliveries: []api.Delivery{envelope.Delivery}}
+	cp.ackBatch = api.AckBatchResponse{Deliveries: []api.Delivery{{ID: envelope.Delivery.ID, Status: "acked"}}}
 
 	result, err = recovered.RunOnce(context.Background())
 	if err != nil {
@@ -308,7 +308,7 @@ func TestRunOnceRetainsSinkFingerprintAfterRetryableFailure(t *testing.T) {
 
 func TestRunOnceFlushesPendingAckBeforeNewClaims(t *testing.T) {
 	envelope := testEnvelope(7)
-	cp := &fakeCP{ackBatch: api.AckBatchResponse{Deliveries: []api.Delivery{envelope.Delivery}}}
+	cp := &fakeCP{ackBatch: api.AckBatchResponse{Deliveries: []api.Delivery{{ID: envelope.Delivery.ID, Status: "acked"}}}}
 	dp := &fakeDP{}
 	writer := &recordingSink{}
 	consumer := newTestNode(t, cp, dp, writer)
@@ -745,7 +745,7 @@ func TestSequentialDeliveriesReleaseSpoolCapacity(t *testing.T) {
 	for id := 1; id <= 5; id++ {
 		envelope := testEnvelope(id)
 		cp.claimBatch = api.ClaimBatchResponse{Claims: []api.ClaimedDelivery{{Envelope: &envelope, ClaimToken: "claim"}}}
-		cp.ackBatch = api.AckBatchResponse{Deliveries: []api.Delivery{envelope.Delivery}}
+		cp.ackBatch = api.AckBatchResponse{Deliveries: []api.Delivery{{ID: envelope.Delivery.ID, Status: "acked"}}}
 		dp.grantBatch = api.DownloadGrantBatchResponse{Grants: []api.DownloadGrantBatchItem{{DeliveryID: id, Grant: testGrant(payload)}}}
 		if _, err := consumer.RunOnce(context.Background()); err != nil {
 			t.Fatal(err)

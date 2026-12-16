@@ -111,7 +111,7 @@ func (p *poolControlPlane) AckBatch(_ context.Context, _ api.InstallationID, _ s
 	result := api.AckBatchResponse{}
 	for _, item := range items {
 		p.acked <- item.DeliveryID
-		result.Deliveries = append(result.Deliveries, api.Delivery{ID: item.DeliveryID})
+		result.Deliveries = append(result.Deliveries, api.Delivery{ID: item.DeliveryID, Status: "acked"})
 	}
 	return result, nil
 }

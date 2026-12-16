@@ -24,18 +24,21 @@ func (n *Node) RunOnce(ctx context.Context) (RunOnceResult, error) {
 	completed := make(chan claimResult, len(jobs))
 	work, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancel()
+	acks := n.startAcks(work, source, completed)
+	defer acks.close()
 	for _, job := range jobs {
-		go n.runTransfer(work, job, completed)
+		go n.runTransfer(work, job, completed, acks)
 	}
 	return n.awaitTransfers(ctx, cancel, completed, len(jobs), result), nil
 }
 
-func (n *Node) runTransfer(ctx context.Context, job transfer, completed chan<- claimResult) {
+func (n *Node) runTransfer(ctx context.Context, job transfer, completed chan<- claimResult, acks *ackQueue) {
 	result := n.processClaim(ctx, job.source, job.claim, job.grant)
 	result.deliveryID = claimedDeliveryID(job.claim)
 	if result.ack != nil {
-		ack := n.ackCompletedBatch(ctx, job.source, []api.AckBatchItemRequest{*result.ack})
-		result.retryAfterSec = maxRetryAfter(result.retryAfterSec, ack.RetryAfterSec)
+		completed <- claimResult{parked: true}
+		acks.input <- result
+		return
 	}
 	completed <- result
 }
@@ -52,6 +55,9 @@ func (n *Node) awaitTransfers(ctx context.Context, cancel context.CancelFunc, co
 	for active > 0 {
 		select {
 		case item := <-completed:
+			if item.parked {
+				continue
+			}
 			active--
 			if item.progressed {
 				result.Progressed++
@@ -74,7 +80,16 @@ func (n *Node) RunForever(ctx context.Context) error {
 	work, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancel()
 	completed := make(chan claimResult, n.cfg.DownloadConcurrency)
-	active := 0
+	active, downloads := 0, 0
+	var acks *ackQueue
+	defer func() {
+		if acks != nil {
+			acks.close()
+		}
+	}()
+	free := func() int {
+		return min(n.cfg.DownloadConcurrency-downloads, n.cfg.DownloadConcurrency+ackBatchLimit-active)
+	}
 	activeIDs := make(map[int]bool)
 	defer func() { n.awaitTransfers(ctx, cancel, completed, active, RunOnceResult{}) }()
 	var source api.InstallationID
@@ -91,7 +106,7 @@ func (n *Node) RunForever(ctx context.Context) error {
 	}
 	defer stopWait()
 	for ctx.Err() == nil {
-		if active < n.cfg.DownloadConcurrency && !time.Now().Before(nextPoll) {
+		if free() > 0 && !time.Now().Before(nextPoll) {
 			stopWait()
 			identity, pending, err := n.preparePoll(ctx, source, activeIDs)
 			if err != nil {
@@ -101,7 +116,15 @@ func (n *Node) RunForever(ctx context.Context) error {
 			var result RunOnceResult
 			if identity != "" {
 				source = identity
-				jobs, admitted := n.claimTransfers(ctx, source, min(n.cfg.BatchSize, n.cfg.DownloadConcurrency-active))
+				if acks == nil {
+					acks = n.startAcks(work, source, completed)
+				}
+				if pending.RetryAfterSec != nil {
+					backoffUntil = later(backoffUntil, time.Now().Add(withJitter(retryAfterDuration(pending.RetryAfterSec))))
+					nextPoll = backoffUntil
+					continue
+				}
+				jobs, admitted := n.claimTransfers(ctx, source, min(n.cfg.BatchSize, free()))
 				result = admitted
 				for _, job := range jobs {
 					if activeIDs[claimedDeliveryID(job.claim)] {
@@ -109,8 +132,9 @@ func (n *Node) RunForever(ctx context.Context) error {
 						return api.ProtocolError{Message: "delivery was claimed again while its previous transfer remained active"}
 					}
 					active++
+					downloads++
 					activeIDs[claimedDeliveryID(job.claim)] = true
-					go n.runTransfer(work, job, completed)
+					go n.runTransfer(work, job, completed, acks)
 				}
 			} else {
 				result = pending
@@ -135,7 +159,7 @@ func (n *Node) RunForever(ctx context.Context) error {
 			nextPoll = later(time.Now().Add(delay), backoffUntil)
 		}
 		delay := time.Until(nextPoll)
-		if active == n.cfg.DownloadConcurrency {
+		if free() == 0 {
 			delay = n.cfg.PollInterval
 		}
 		if delay < 0 {
@@ -160,6 +184,13 @@ func (n *Node) RunForever(ctx context.Context) error {
 			}
 		case item := <-completed:
 			timer.Stop()
+			if item.parked {
+				downloads--
+				continue
+			}
+			if item.ack == nil {
+				downloads--
+			}
 			stopWait()
 			active--
 			delete(activeIDs, item.deliveryID)

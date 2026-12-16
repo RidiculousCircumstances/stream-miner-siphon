@@ -63,7 +63,7 @@ func TestDirectoryDeliverySkipsArchiveSpoolAndReplaysPendingAck(t *testing.T) {
 	// Make any second download impossible: recovery must only repeat the ACK.
 	dp.payload = nil
 	cp.ackBatchErr = nil
-	cp.ackBatch = api.AckBatchResponse{Deliveries: []api.Delivery{envelope.Delivery}}
+	cp.ackBatch = api.AckBatchResponse{Deliveries: []api.Delivery{{ID: envelope.Delivery.ID, Status: "acked"}}}
 	result, err = consumer.RunOnce(context.Background())
 	if err != nil || result.Progressed != 1 || len(cp.ackRequests) != 1 {
 		t.Fatalf("pending directory ACK recovery: %+v %v", result, err)

@@ -40,7 +40,7 @@ func TestRecoveryAfterAcceptedWriteWithRealIdempotentSinks(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			payload := []byte("payload")
 			envelope := testEnvelope(1)
-			cp := &fakeCP{claimBatch: api.ClaimBatchResponse{Claims: []api.ClaimedDelivery{{Envelope: &envelope, ClaimToken: "first"}}}, ackBatch: api.AckBatchResponse{Deliveries: []api.Delivery{envelope.Delivery}}}
+			cp := &fakeCP{claimBatch: api.ClaimBatchResponse{Claims: []api.ClaimedDelivery{{Envelope: &envelope, ClaimToken: "first"}}}, ackBatch: api.AckBatchResponse{Deliveries: []api.Delivery{{ID: envelope.Delivery.ID, Status: "acked"}}}}
 			dp := &fakeDP{grantBatch: api.DownloadGrantBatchResponse{Grants: []api.DownloadGrantBatchItem{{DeliveryID: 1, Grant: testGrant(payload)}}}, payload: payload}
 			var writer sink.Spooled
 			var err error

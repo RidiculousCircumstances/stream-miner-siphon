@@ -55,7 +55,7 @@ func TestRestoredSourceRetiresOldAckAndKeepsBothDeliveryOneFiles(t *testing.T) {
 	grant.SourceIdentity = sourceB
 	dp.payload = payload
 	dp.grantBatch.Grants[0].Grant = grant
-	cp.ackBatch = api.AckBatchResponse{Deliveries: []api.Delivery{envelope.Delivery}}
+	cp.ackBatch = api.AckBatchResponse{Deliveries: []api.Delivery{{ID: envelope.Delivery.ID, Status: "acked"}}}
 	if _, err := consumer.RunOnce(context.Background()); err != nil {
 		t.Fatal(err)
 	}
