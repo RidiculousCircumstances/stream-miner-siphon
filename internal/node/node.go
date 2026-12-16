@@ -148,6 +148,16 @@ func (n *Node) preparePoll(ctx context.Context, expected api.InstallationID, act
 }
 
 func (n *Node) claimTransfers(ctx context.Context, source api.InstallationID, limit int) ([]transfer, RunOnceResult) {
+	claims, result := n.claimDeliveries(ctx, source, limit)
+	if len(claims) == 0 {
+		return nil, result
+	}
+	jobs, granted := n.grantTransfers(ctx, source, claims)
+	granted.RetryAfterSec = maxRetryAfter(result.RetryAfterSec, granted.RetryAfterSec)
+	return jobs, granted
+}
+
+func (n *Node) claimDeliveries(ctx context.Context, source api.InstallationID, limit int) ([]api.ClaimedDelivery, RunOnceResult) {
 	claimBatch, err := n.cp.ClaimBatch(ctx, source, n.cfg.FeedAlias, n.cfg.DestinationAlias, limit)
 	if err != nil {
 		n.logOperation("claim", "error", failureReason(err), 0)
@@ -163,8 +173,12 @@ func (n *Node) claimTransfers(ctx context.Context, source api.InstallationID, li
 		return nil, RunOnceResult{RetryAfterSec: maxBatchRetryAfter(claimBatch.Errors)}
 	}
 
-	grantItems := make([]api.DownloadGrantBatchItemRequest, 0, len(claimBatch.Claims))
-	for _, claim := range claimBatch.Claims {
+	return claimBatch.Claims, RunOnceResult{Seen: len(claimBatch.Claims), RetryAfterSec: maxBatchRetryAfter(claimBatch.Errors)}
+}
+
+func (n *Node) grantTransfers(ctx context.Context, source api.InstallationID, claims []api.ClaimedDelivery) ([]transfer, RunOnceResult) {
+	grantItems := make([]api.DownloadGrantBatchItemRequest, 0, len(claims))
+	for _, claim := range claims {
 		deliveryID := claimedDeliveryID(claim)
 		if deliveryID <= 0 {
 			n.logOperation("claim", "error", reasonProcessing, 0)
@@ -178,7 +192,7 @@ func (n *Node) claimTransfers(ctx context.Context, source api.InstallationID, li
 	grantBatch, err := n.dp.DownloadGrantsBatch(ctx, source, n.cfg.DestinationAlias, grantItems)
 	if err != nil {
 		n.logOperation("grant", "error", failureReason(err), 0)
-		return nil, RunOnceResult{Seen: len(claimBatch.Claims), RetryAfterSec: apiRetryAfter(err)}
+		return nil, RunOnceResult{Seen: len(claims), RetryAfterSec: apiRetryAfter(err)}
 	}
 
 	grantsByDelivery := map[int]api.DownloadGrant{}
@@ -190,8 +204,8 @@ func (n *Node) claimTransfers(ctx context.Context, source api.InstallationID, li
 		errorsByDelivery[item.DeliveryID] = item
 	}
 
-	jobs := make([]transfer, 0, len(claimBatch.Claims))
-	for _, claim := range claimBatch.Claims {
+	jobs := make([]transfer, 0, len(claims))
+	for _, claim := range claims {
 		deliveryID := claimedDeliveryID(claim)
 		if itemError, ok := errorsByDelivery[deliveryID]; ok {
 			n.logOperation("grant", "error", batchFailureReason(itemError), deliveryID)
@@ -203,7 +217,7 @@ func (n *Node) claimTransfers(ctx context.Context, source api.InstallationID, li
 		}
 		jobs = append(jobs, transfer{source: source, claim: claim, grant: grant})
 	}
-	return jobs, RunOnceResult{Seen: len(claimBatch.Claims), RetryAfterSec: maxBatchRetryAfter(grantBatch.Errors)}
+	return jobs, RunOnceResult{Seen: len(claims), RetryAfterSec: maxBatchRetryAfter(grantBatch.Errors)}
 }
 
 func (n *Node) processClaim(ctx context.Context, source api.InstallationID, claim api.ClaimedDelivery, grant api.DownloadGrant) claimResult {

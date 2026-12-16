@@ -7,7 +7,7 @@ import (
 
 type admissionResult struct {
 	source api.InstallationID
-	jobs   []transfer
+	claims []api.ClaimedDelivery
 	result RunOnceResult
 	err    error
 }
@@ -24,9 +24,24 @@ func (n *Node) startAdmission(ctx context.Context, expected api.InstallationID, 
 		identity, pending, err := n.preparePoll(ctx, expected, snapshot)
 		output := admissionResult{source: identity, result: pending, err: err}
 		if err == nil && identity != "" && pending.RetryAfterSec == nil {
-			output.jobs, output.result = n.claimTransfers(ctx, identity, limit)
+			output.claims, output.result = n.claimDeliveries(ctx, identity, limit)
 		}
 		admitted <- output
 	}()
 	return admitted
+}
+
+type grantAdmission struct {
+	claims []api.ClaimedDelivery
+	jobs   []transfer
+	result RunOnceResult
+}
+
+func (n *Node) startGrants(ctx context.Context, source api.InstallationID, claims []api.ClaimedDelivery) chan grantAdmission {
+	result := make(chan grantAdmission, 1)
+	go func() {
+		jobs, outcome := n.grantTransfers(ctx, source, claims)
+		result <- grantAdmission{claims: claims, jobs: jobs, result: outcome}
+	}()
+	return result
 }

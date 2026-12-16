@@ -1,0 +1,184 @@
+package node
+
+import (
+	"context"
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/api"
+	"time"
+)
+
+type transferPool struct {
+	node                       *Node
+	work                       context.Context
+	cancel                     context.CancelFunc
+	admission                  context.Context
+	cancelAdmission            context.CancelFunc
+	completed                  chan claimResult
+	claiming                   chan admissionResult
+	granting                   chan grantAdmission
+	awaitingGrants             [][]api.ClaimedDelivery
+	activeIDs                  map[int]bool
+	active, downloads, pending int
+	source                     api.InstallationID
+	acks                       *ackQueue
+	nextPoll, backoffUntil     time.Time
+	queueEmpty                 bool
+	waitResult                 chan error
+	waitCancel                 context.CancelFunc
+}
+
+func newTransferPool(n *Node, ctx context.Context) *transferPool {
+	work, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	admission, cancelAdmission := context.WithCancel(ctx)
+	return &transferPool{node: n, work: work, cancel: cancel, admission: admission, cancelAdmission: cancelAdmission, completed: make(chan claimResult, n.cfg.DownloadConcurrency), activeIDs: make(map[int]bool)}
+}
+
+func (p *transferPool) free() int {
+	return min(p.node.cfg.DownloadConcurrency-p.downloads-p.pending, p.node.cfg.DownloadConcurrency+ackBatchLimit-p.active)
+}
+
+func (p *transferPool) schedule() {
+	if p.granting == nil && len(p.awaitingGrants) > 0 && !time.Now().Before(p.backoffUntil) {
+		claims := p.awaitingGrants[0]
+		p.awaitingGrants = p.awaitingGrants[1:]
+		p.granting = p.node.startGrants(p.admission, p.source, claims)
+	}
+	if p.claiming == nil && p.free() > 0 && !time.Now().Before(p.nextPoll) {
+		p.stopWait()
+		p.claiming = p.node.startAdmission(p.admission, p.source, p.activeIDs, min(p.node.cfg.BatchSize, p.free()))
+	}
+}
+
+func (p *transferPool) admit(outcome admissionResult) error {
+	if outcome.err != nil {
+		return outcome.err
+	}
+	if outcome.source != "" {
+		p.source = outcome.source
+		if p.acks == nil {
+			p.acks = p.node.startAcks(p.work, p.source, p.completed)
+		}
+		for _, claim := range outcome.claims {
+			id := claimedDeliveryID(claim)
+			if p.activeIDs[id] {
+				return api.ProtocolError{Message: "delivery was claimed again while its previous transfer remained active"}
+			}
+			p.activeIDs[id] = true
+			p.active++
+			p.pending++
+		}
+		if len(outcome.claims) > 0 {
+			p.awaitingGrants = append(p.awaitingGrants, outcome.claims)
+		}
+	}
+	p.queueEmpty = outcome.result.Seen == 0
+	p.backoff(outcome.result.RetryAfterSec)
+	if p.queueEmpty {
+		p.nextPoll = later(p.backoffUntil, time.Now().Add(p.node.cfg.PollInterval))
+		if p.source != "" && !time.Now().Before(p.backoffUntil) {
+			p.startWait()
+		}
+	}
+	return nil
+}
+
+func (p *transferPool) granted(outcome grantAdmission) {
+	accepted := make(map[int]bool, len(outcome.jobs))
+	for _, job := range outcome.jobs {
+		accepted[claimedDeliveryID(job.claim)] = true
+		p.pending--
+		p.downloads++
+		go p.node.runTransfer(p.work, job, p.completed, p.acks)
+	}
+	for _, claim := range outcome.claims {
+		id := claimedDeliveryID(claim)
+		if !accepted[id] {
+			delete(p.activeIDs, id)
+			p.active--
+			p.pending--
+		}
+	}
+	p.backoff(outcome.result.RetryAfterSec)
+}
+
+func (p *transferPool) complete(item claimResult) {
+	if item.parked {
+		p.downloads--
+		return
+	}
+	if item.ack == nil {
+		p.downloads--
+	}
+	p.active--
+	delete(p.activeIDs, item.deliveryID)
+	p.backoff(item.retryAfterSec)
+}
+
+func (p *transferPool) backoff(after *int) {
+	if after != nil {
+		p.backoffUntil = later(p.backoffUntil, time.Now().Add(withJitter(retryAfterDuration(after))))
+	}
+	if !p.queueEmpty {
+		p.nextPoll = p.backoffUntil
+	} else {
+		p.nextPoll = later(p.nextPoll, p.backoffUntil)
+	}
+}
+
+func (p *transferPool) delay() time.Duration {
+	delay := p.node.cfg.PollInterval
+	if p.claiming == nil && p.free() > 0 {
+		delay = min(delay, max(0, time.Until(p.nextPoll)))
+	}
+	if p.granting == nil && len(p.awaitingGrants) > 0 {
+		delay = min(delay, max(0, time.Until(p.backoffUntil)))
+	}
+	return delay
+}
+
+func (p *transferPool) startWait() {
+	p.stopWait()
+	ctx, cancel := context.WithCancel(p.admission)
+	p.waitCancel = cancel
+	result := make(chan error, 1)
+	p.waitResult = result
+	source := p.source
+	go func() {
+		result <- p.node.cp.WaitForDeliveries(ctx, source, p.node.cfg.FeedAlias, p.node.cfg.DestinationAlias, min(p.node.cfg.PollInterval, maxDeliveryWait))
+	}()
+}
+
+func (p *transferPool) stopWait() {
+	if p.waitResult != nil {
+		p.waitCancel()
+		<-p.waitResult
+		p.waitResult = nil
+	}
+}
+
+func (p *transferPool) waited(err error) {
+	p.waitCancel()
+	p.waitResult = nil
+	if err == nil {
+		p.queueEmpty = false
+		p.nextPoll = p.backoffUntil
+		return
+	}
+	p.node.logOperation("wait", "error", failureReason(err), 0)
+	p.backoff(apiRetryAfter(err))
+}
+
+func (p *transferPool) close(ctx context.Context) {
+	p.cancelAdmission()
+	p.stopWait()
+	if p.claiming != nil {
+		<-p.claiming
+	}
+	if p.granting != nil {
+		<-p.granting
+	}
+	p.node.awaitTransfers(ctx, p.cancel, p.completed, p.active-p.pending, RunOnceResult{})
+	if p.acks != nil {
+		p.acks.close()
+	}
+	p.cancel()
+}

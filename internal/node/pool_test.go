@@ -338,3 +338,167 @@ func TestPoolCancellationJoinsOutstandingAdmission(t *testing.T) {
 		t.Fatal("admission goroutine was not joined")
 	}
 }
+
+type blockedGrantDataPlane struct {
+	poolDataPlane
+	calls   atomic.Int32
+	started chan struct{}
+	release chan struct{}
+}
+
+func (p *blockedGrantDataPlane) DownloadGrantsBatch(ctx context.Context, source api.InstallationID, destination string, items []api.DownloadGrantBatchItemRequest) (api.DownloadGrantBatchResponse, error) {
+	if p.calls.Add(1) == 1 {
+		close(p.started)
+		select {
+		case <-p.release:
+		case <-ctx.Done():
+			return api.DownloadGrantBatchResponse{}, ctx.Err()
+		}
+	}
+	return p.poolDataPlane.DownloadGrantsBatch(ctx, source, destination, items)
+}
+
+func TestPoolClaimsNextBoundedGroupWhileGrantIsWaiting(t *testing.T) {
+	body := []byte("payload")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(body) }))
+	defer server.Close()
+	cp := &poolControlPlane{total: 20, acked: make(chan int, 64)}
+	dp := &blockedGrantDataPlane{poolDataPlane: poolDataPlane{url: server.URL, grant: testGrant(body), client: server.Client()}, started: make(chan struct{}), release: make(chan struct{})}
+	writer, err := sink.NewFile(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	consumer := newTestNode(t, cp, dp, writer)
+	consumer.cfg.DownloadConcurrency = 4
+	consumer.cfg.BatchSize = 2
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- consumer.RunForever(ctx) }()
+	defer func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Error("pipeline did not join")
+		}
+	}()
+	select {
+	case <-dp.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("grant did not start")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		cp.mu.Lock()
+		claimed := cp.next
+		cp.mu.Unlock()
+		if claimed == 4 {
+			break
+		}
+		if claimed > 4 {
+			t.Fatalf("claimed %d before slots became free", claimed)
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("next claim waited for grant, got %d", claimed)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	close(dp.release)
+	accepted := make(map[int]bool)
+	for len(accepted) < 20 {
+		select {
+		case id := <-cp.acked:
+			if accepted[id] {
+				t.Fatalf("duplicate ACK %d", id)
+			}
+			accepted[id] = true
+		case <-time.After(2 * time.Second):
+			t.Fatal("pipeline failed to deliver")
+		}
+	}
+}
+
+type countedClaimControlPlane struct {
+	poolControlPlane
+	claims atomic.Int32
+	empty  chan struct{}
+}
+
+func (p *countedClaimControlPlane) ClaimBatch(ctx context.Context, source api.InstallationID, feed, destination string, limit int) (api.ClaimBatchResponse, error) {
+	p.claims.Add(1)
+	batch, err := p.poolControlPlane.ClaimBatch(ctx, source, feed, destination, limit)
+	if p.claims.Load() == 2 {
+		close(p.empty)
+	}
+	return batch, err
+}
+
+func TestEmptyQueueKeepsLongPollWhenLastTransferCompletes(t *testing.T) {
+	body := []byte("payload")
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+			_, _ = w.Write(body)
+		case <-r.Context().Done():
+		}
+	}))
+	defer server.Close()
+	cp := &countedClaimControlPlane{poolControlPlane: poolControlPlane{total: 1, acked: make(chan int, 4)}, empty: make(chan struct{})}
+	writer, err := sink.NewFile(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	consumer := newTestNode(t, cp, poolDataPlane{url: server.URL, grant: testGrant(body), client: server.Client()}, writer)
+	consumer.cfg.BatchSize = 1
+	consumer.cfg.DownloadConcurrency = 2
+	consumer.cfg.PollInterval = 5 * time.Second
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- consumer.RunForever(ctx) }()
+	defer func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Error("pipeline did not stop")
+		}
+	}()
+	select {
+	case <-cp.empty:
+	case <-time.After(2 * time.Second):
+		t.Fatal("queue did not become empty")
+	}
+	close(release)
+	select {
+	case <-cp.acked:
+	case <-time.After(2 * time.Second):
+		t.Fatal("delivery did not ACK")
+	}
+	time.Sleep(80 * time.Millisecond)
+	if got := cp.claims.Load(); got != 2 {
+		t.Fatalf("empty queue polled after completion %d times", got)
+	}
+}
+
+func TestGrantQueueRespectsRetryAfterBeforeStartingNextRequest(t *testing.T) {
+	consumer := newTestNode(t, &fakeCP{}, &fakeDP{}, &recordingSink{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pool := newTransferPool(consumer, ctx)
+	defer pool.close(ctx)
+	envelope := testEnvelope(1)
+	pool.awaitingGrants = [][]api.ClaimedDelivery{{{Envelope: &envelope, ClaimToken: "claim"}}}
+	pool.source = testInstallation
+	pool.active, pool.pending = 1, 1
+	pool.activeIDs[1] = true
+	pool.backoffUntil = time.Now().Add(5 * time.Second)
+	pool.nextPoll = pool.backoffUntil
+	pool.schedule()
+	if pool.granting != nil || pool.claiming != nil {
+		t.Fatal("request started during Retry-After")
+	}
+	if delay := pool.delay(); delay <= 0 || delay > 5*time.Second {
+		t.Fatalf("invalid retry delay %v", delay)
+	}
+}

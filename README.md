@@ -379,9 +379,13 @@ rotates eligible sources in a shared feed/destination, oldest delivery within
 each source, skipping full subscription policies. Once the sink accepts a
 payload and SQLite records acceptance durably, its download slot becomes
 available. ACKs collect up to 32 records or 15 ms from the first record.
-Readiness, recovery and claim/grant requests run in one bounded admission
-stage while the pool processes download and ACK completions. Shutdown cancels
-and joins that stage before draining active transfers.
+Readiness, recovery and claim requests run in one bounded stage. A separate
+grant stage runs alongside it while downloads and ACKs complete. Queued claims,
+grants and active downloads share the configured transfer slots, so prefetch
+does not increase object concurrency. Each stage has at most one HTTP request
+in flight. Both obey Retry-After. Shutdown cancels and joins both stages before
+draining active transfers. An empty queue keeps its long poll when another
+transfer completes.
 At most 32 additional completed transfers await ACK alongside the download
 slots. A partial response retains unresolved journal entries for recovery.
 Responses must account for every requested delivery exactly once before any
