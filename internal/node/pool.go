@@ -105,6 +105,24 @@ func (n *Node) RunForever(ctx context.Context) error {
 		}
 	}
 	defer stopWait()
+	account := func(item claimResult) {
+		if item.parked {
+			downloads--
+			return
+		}
+		if item.ack == nil {
+			downloads--
+		}
+		stopWait()
+		active--
+		delete(activeIDs, item.deliveryID)
+		// Transfer errors back off admission; successful ACKs immediately
+		// release a slot even when another download is still running.
+		if item.retryAfterSec != nil {
+			backoffUntil = later(backoffUntil, time.Now().Add(withJitter(retryAfterDuration(item.retryAfterSec))))
+		}
+		nextPoll = backoffUntil
+	}
 	for ctx.Err() == nil {
 		if free() > 0 && !time.Now().Before(nextPoll) {
 			stopWait()
@@ -184,22 +202,11 @@ func (n *Node) RunForever(ctx context.Context) error {
 			}
 		case item := <-completed:
 			timer.Stop()
-			if item.parked {
-				downloads--
-				continue
+			account(item)
+			// Refill all slots released while claim/grant HTTP was in flight.
+			for waiting := len(completed); waiting > 0; waiting-- {
+				account(<-completed)
 			}
-			if item.ack == nil {
-				downloads--
-			}
-			stopWait()
-			active--
-			delete(activeIDs, item.deliveryID)
-			// Transfer errors back off admission; successful ACKs immediately
-			// release a slot even when another download is still running.
-			if item.retryAfterSec != nil {
-				backoffUntil = later(backoffUntil, time.Now().Add(withJitter(retryAfterDuration(item.retryAfterSec))))
-			}
-			nextPoll = backoffUntil
 		case <-timer.C:
 		}
 	}
