@@ -75,6 +75,7 @@ type RunOnceResult struct {
 
 type claimResult struct {
 	parked        bool
+	retryDownload bool
 	deliveryID    int
 	progressed    bool
 	ack           *api.AckBatchItemRequest
@@ -276,7 +277,9 @@ func (n *Node) processClaim(ctx context.Context, source api.InstallationID, clai
 			n.rejectOwned(ctx, source, deliveryID, claim.ClaimToken, err)
 			return claimResult{progressed: true}
 		}
-		return n.recoverableClaimFailure(deliveryID, "sink_write", err)
+		result := n.recoverableClaimFailure(deliveryID, "sink_write", err)
+		result.retryDownload = rateLimitedDownload(err)
+		return result
 	}
 	pendingRecord.ExternalRef = stringPtr(externalRef)
 	if err := n.journal.CompleteSinkAttempt(pendingRecord); err != nil {

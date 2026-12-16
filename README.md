@@ -383,7 +383,9 @@ Readiness, recovery and claim requests run in one bounded stage. A separate
 grant stage runs alongside it while downloads and ACKs complete. Queued claims,
 grants and active downloads share the configured transfer slots, so prefetch
 does not increase object concurrency. Each stage has at most one HTTP request
-in flight. Both obey Retry-After. Shutdown cancels and joins both stages before
+in flight. Both obey Retry-After. A download rejected with HTTP429 keeps its
+transfer credit and claim identity while retrying after the server delay, within
+the existing grant deadline. Shutdown cancels and joins both stages before
 draining active transfers. An empty queue keeps its long poll when another
 transfer completes.
 At most 32 additional completed transfers await ACK alongside the download

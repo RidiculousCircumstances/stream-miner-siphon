@@ -34,6 +34,9 @@ func (n *Node) RunOnce(ctx context.Context) (RunOnceResult, error) {
 
 func (n *Node) runTransfer(ctx context.Context, job transfer, completed chan<- claimResult, acks *ackQueue) {
 	result := n.processClaim(ctx, job.source, job.claim, job.grant)
+	for result.retryDownload && n.waitDownloadRetry(ctx, job.grant, result.retryAfterSec) {
+		result = n.processClaim(ctx, job.source, job.claim, job.grant)
+	}
 	result.deliveryID = claimedDeliveryID(job.claim)
 	if result.ack != nil {
 		completed <- claimResult{parked: true}
