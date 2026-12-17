@@ -411,8 +411,10 @@ file/HTTP modes.
 
 Set `download_batch_size` in local YAML to 1–32 (default 0 disables grouped
 transport). A value of 1 selects the framed protocol with one object. The node
-negotiates support with the configured Data Plane before downloading; a server
-without this capability uses individual downloads. Connection, authorization,
+negotiates version2 with the configured Data Plane before downloading. Missing
+or unknown batch support fails closed when grouped transport is requested.
+Disable grouped transport explicitly to use supported single-object reads with
+consumer protocol3. Connection, authorization,
 source identity and integrity failures remain errors.
 
 Platform and Siphon must upgrade together for consumer protocol3 and batch2.
