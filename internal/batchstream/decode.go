@@ -1,4 +1,4 @@
-// Package batchstream decodes bounded Export bodies and audited completions.
+// Package batchstream decodes bounded Export bodies and verified completions.
 package batchstream
 
 import (
@@ -13,8 +13,9 @@ import (
 )
 
 const (
-	Magic             = "SMEXBAT1"
-	MediaType         = "application/vnd.stream-miner.export-batch-v1"
+	Version           = 2
+	Magic             = "SMEXBAT2"
+	MediaType         = "application/vnd.stream-miner.export-batch-v2"
 	MaxItems          = 32
 	MaxBytes    int64 = 32 * 1024 * 1024
 	MaxMetadata       = 16 * 1024
@@ -51,7 +52,7 @@ type object struct {
 	bodyDone, terminal bool
 }
 
-// Decode releases an object only after its matching audited End. Earlier
+// Decode releases an object only after its matching verified End. Earlier
 // completions retain their outcomes if a later body is truncated.
 func Decode(input io.Reader, expected map[int]Expected, receiver Receiver) (err error) {
 	defer func() {
@@ -159,8 +160,14 @@ func Decode(input io.Reader, expected map[int]Expected, receiver Receiver) (err 
 			}
 			item.terminal = true
 		case Refused:
-			if current != 0 || !known || (item != nil && (!item.bodyDone || item.terminal)) || meta.ReasonCode == "" {
+			if !known || meta.ReasonCode == "" || (current != 0 && current != meta.DeliveryID) ||
+				(item != nil && (item.terminal || (!item.bodyDone && current != meta.DeliveryID))) {
 				return fmt.Errorf("unexpected batch refusal")
+			}
+			// A terminal refusal may close the current incomplete body. It never
+			// promotes those bytes to verified completion or sink acceptance.
+			if current == meta.DeliveryID {
+				current = 0
 			}
 			if err = receiver.Refuse(meta.DeliveryID, meta.ReasonCode); err != nil {
 				return err

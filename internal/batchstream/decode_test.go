@@ -14,6 +14,7 @@ type receiver struct {
 	complete []int
 	buffers  map[int]*bytes.Buffer
 	aborted  bool
+	refused  []int
 }
 
 func (r *receiver) Open(id int) (io.Writer, error) {
@@ -21,9 +22,9 @@ func (r *receiver) Open(id int) (io.Writer, error) {
 	r.buffers[id] = b
 	return b, nil
 }
-func (r *receiver) Complete(id int) error    { r.complete = append(r.complete, id); return nil }
-func (r *receiver) Refuse(int, string) error { return nil }
-func (r *receiver) Abort(error)              { r.aborted = true }
+func (r *receiver) Complete(id int) error         { r.complete = append(r.complete, id); return nil }
+func (r *receiver) Refuse(id int, _ string) error { r.refused = append(r.refused, id); return nil }
+func (r *receiver) Abort(error)                   { r.aborted = true }
 func frame(kind byte, body []byte) []byte {
 	header := make([]byte, 5)
 	header[0] = kind
@@ -77,7 +78,7 @@ func TestCompleteBatchAndMalformedBoundaries(t *testing.T) {
 		"unknown":    append([]byte(Magic), meta(99, map[string]any{"delivery_id": 1})...),
 		"extra":      append(append([]byte(nil), raw...), 0),
 		"foreign":    append([]byte(Magic), meta(Begin, map[string]any{"delivery_id": 3, "size_bytes": 64, "sha256": expected[1].SHA256})...),
-		"unaudited":  append([]byte(Magic), meta(End, map[string]any{"delivery_id": 1})...),
+		"unverified": append([]byte(Magic), meta(End, map[string]any{"delivery_id": 1})...),
 		"incomplete": append([]byte(Magic), meta(Finished, map[string]any{"count": 2})...),
 	}
 	corrupted := append([]byte(nil), raw...)
@@ -91,5 +92,27 @@ func TestCompleteBatchAndMalformedBoundaries(t *testing.T) {
 				t.Fatal("invalid batch accepted")
 			}
 		})
+	}
+}
+
+func TestRefusedPartialObjectDoesNotBlockLaterVerifiedCompletion(t *testing.T) {
+	full, expected := fixture(2)
+	second := meta(Begin, map[string]any{"delivery_id": 2, "size_bytes": 64, "sha256": expected[2].SHA256})
+	suffix := full[bytes.Index(full, second):]
+	raw := append([]byte(Magic), meta(Begin, map[string]any{"delivery_id": 1, "size_bytes": 64, "sha256": expected[1].SHA256})...)
+	raw = append(raw, frame(Data, bytes.Repeat([]byte{1}, 17))...)
+	partial := append([]byte(nil), raw...)
+	raw = append(raw, meta(Refused, map[string]any{"delivery_id": 1, "reason_code": "export_object_storage_unavailable"})...)
+	raw = append(raw, suffix...)
+	r := &receiver{buffers: map[int]*bytes.Buffer{}}
+	if err := Decode(bytes.NewReader(raw), expected, r); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.complete) != 1 || r.complete[0] != 2 || len(r.refused) != 1 || r.refused[0] != 1 || r.aborted {
+		t.Fatalf("outcomes: %+v", r)
+	}
+	foreign := append(partial, meta(Refused, map[string]any{"delivery_id": 2, "reason_code": "export_object_storage_unavailable"})...)
+	if err := Decode(bytes.NewReader(foreign), expected, &receiver{buffers: map[int]*bytes.Buffer{}}); err == nil {
+		t.Fatal("refusal interrupted another object's body")
 	}
 }

@@ -59,7 +59,7 @@ type batchReceiver struct {
 	ctx          context.Context
 	jobs         map[int]transfer
 	writers      map[int]*io.PipeWriter
-	audited      int
+	verified     int
 	rateLimits   map[string]int
 	retryWait    time.Duration
 	readDuration time.Duration
@@ -104,7 +104,7 @@ func (r *batchReceiver) Open(id int) (io.Writer, error) {
 }
 func (r *batchReceiver) Complete(id int) error {
 	r.terminal[id] = true
-	r.audited++
+	r.verified++
 	return r.writers[id].Close()
 }
 func (r *batchReceiver) Refuse(id int, reason string) error {
@@ -121,9 +121,9 @@ func (r *batchReceiver) Refuse(id int, reason string) error {
 }
 func (r *batchReceiver) Abort(err error) {
 	if errors.Is(err, io.EOF) {
-		// Only Complete may close an object with EOF after its audited End.
+		// Only Complete may close an object with EOF after its verified End.
 		// A batch boundary EOF must remain an error in the object's spool reader.
-		err = fmt.Errorf("batch ended before audited completion: %w", io.ErrUnexpectedEOF)
+		err = fmt.Errorf("batch ended before verified completion: %w", io.ErrUnexpectedEOF)
 	}
 	for id := range r.jobs {
 		if r.terminal[id] {

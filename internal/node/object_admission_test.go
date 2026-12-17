@@ -23,7 +23,7 @@ type objectBudgetPlane struct {
 }
 
 func (p *objectBudgetPlane) BatchCapacity(context.Context, api.InstallationID) (api.BatchCapacity, error) {
-	return api.BatchCapacity{Version: 1, Objects: p.budget}, nil
+	return api.BatchCapacity{Version: 2, Objects: p.budget}, nil
 }
 func (p *objectBudgetPlane) OpenBatch(ctx context.Context, items []api.BatchDownloadItem) (io.ReadCloser, error) {
 	p.gate.Lock()

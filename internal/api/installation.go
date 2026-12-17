@@ -6,7 +6,7 @@ import (
 	"github.com/google/uuid"
 )
 
-const ConsumerProtocolVersion = 2
+const ConsumerProtocolVersion = 3
 const InstallationHeader = "X-Stream-Miner-Installation-ID"
 
 type InstallationID string

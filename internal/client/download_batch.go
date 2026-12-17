@@ -15,7 +15,7 @@ import (
 )
 
 // BatchCapacity negotiates before any body is sent. A service/network error is
-// an error; only an explicit capability response can select the legacy path.
+// an error; unsupported completion contracts fail before Claim.
 func (c *DataPlane) BatchCapacity(ctx context.Context, source api.InstallationID) (api.BatchCapacity, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/ready", nil)
 	if err != nil {
@@ -44,14 +44,14 @@ func (c *DataPlane) BatchCapacity(ctx context.Context, source api.InstallationID
 		return api.BatchCapacity{}, err
 	}
 	for _, version := range ready.Versions {
-		if version == 1 {
+		if version == batchstream.Version {
 			if ready.Admission.Global <= 0 || ready.Admission.Source <= 0 {
 				return api.BatchCapacity{}, fmt.Errorf("batch data plane has no positive object admission budget")
 			}
-			return api.BatchCapacity{Version: 1, Objects: min(ready.Admission.Global, ready.Admission.Source, batchstream.MaxItems)}, nil
+			return api.BatchCapacity{Version: batchstream.Version, Objects: min(ready.Admission.Global, ready.Admission.Source, batchstream.MaxItems)}, nil
 		}
 	}
-	return api.BatchCapacity{}, nil
+	return api.BatchCapacity{}, api.ProtocolError{Message: "data plane lacks the verified batch completion contract"}
 }
 
 func (c *DataPlane) OpenBatch(ctx context.Context, items []api.BatchDownloadItem) (io.ReadCloser, error) {
@@ -65,7 +65,7 @@ func (c *DataPlane) OpenBatch(ctx context.Context, items []api.BatchDownloadItem
 	input := struct {
 		Version int      `json:"version"`
 		Items   []ticket `json:"items"`
-	}{Version: 1}
+	}{Version: batchstream.Version}
 	ids := map[int]bool{}
 	var total int64
 	source := items[0].Grant.InstallationID

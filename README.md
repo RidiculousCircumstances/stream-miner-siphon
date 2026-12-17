@@ -415,17 +415,24 @@ negotiates support with the configured Data Plane before downloading; a server
 without this capability uses individual downloads. Connection, authorization,
 source identity and integrity failures remain errors.
 
+Platform and Siphon must upgrade together for consumer protocol3 and batch2.
+Unknown versions fail closed. One current Control Plane admission authorizes a
+bounded group; no per-object successful access audit is required. Revocation
+blocks new admissions, while an admitted group may finish until its fixed
+permission/Claim/ticket deadline (small raw batches at most30 seconds). ACK still
+requires current authority; preserve pending journal records after revocation.
+
 Each attempted framed stream emits a bounded `siphon_download_batch` event with
-`framing=SMEXBAT1`, requested object/byte counts, open attempts (including429),
-decode outcome, audited/refused object counts and elapsed milliseconds. No
-tickets, headers or bodies are logged. Audited objects describe valid per-object
+`framing=SMEXBAT2`, requested object/byte counts, open attempts (including429),
+decode outcome, verified/refused object counts and elapsed milliseconds. No
+tickets, headers or bodies are logged. Verified objects describe valid per-object
 End frames; they do not imply sink persistence or Export ACK. Use the existing
 sink and ACK events/journal for those boundaries. Unfinished objects in a cut
 stream remain retryable, and a successful decode is distinct from a partial
-stream with earlier audited objects.
-EOF before an object's audited End is a failed download, including EOF exactly
+stream with earlier verified objects.
+EOF before an object's verified End is a failed download, including EOF exactly
 between frames after all body bytes arrived. It cannot authorize sink persistence
-or ACK. The node retries only unfinished objects and retains earlier audited
+or ACK. The node retries only unfinished objects and retains earlier verified
 completions; a partially received object is not rejected as a checksum failure
 merely because the framed transport ended.
 
@@ -480,7 +487,7 @@ latency, deadlines, disk capacity and memory.
 
 ## Source identity and configured-platform recovery
 
-Siphon requires Export consumer protocol2, including the explicit Dataset `format` in download grants. It discovers `installation_id` through
+Siphon requires Export consumer protocol3, including the explicit Dataset `format` in download grants. It discovers `installation_id` through
 its existing consumer credential and passes `X-Stream-Miner-Installation-ID` on
 subsequent delivery, grant and node requests. Control Plane and Data Plane must
 belong to the same installation. Missing identities and unsupported versions

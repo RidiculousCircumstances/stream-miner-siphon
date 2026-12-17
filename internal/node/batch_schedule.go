@@ -23,7 +23,10 @@ func (n *Node) batchDownloadCapacity(ctx context.Context, source api.Installatio
 		return 0, err
 	}
 	_, spooled := n.sink.(sink.Spooled)
-	if capacity.Version != 1 || !spooled {
+	if capacity.Version != batchstream.Version {
+		return 0, api.ProtocolError{Message: "unsupported batch completion contract"}
+	}
+	if !spooled {
 		return 0, nil
 	}
 	if capacity.Objects <= 0 || capacity.Objects > batchstream.MaxItems {

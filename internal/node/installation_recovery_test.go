@@ -93,3 +93,35 @@ func TestInvalidSourceDiscoveryCannotRetireJournal(t *testing.T) {
 		t.Fatal("invalid source changed journal")
 	}
 }
+
+// Pending journals carry installation and exact sink/Claim identity, not the
+// transient wire version; upgrading the same installation must retain ACK replay.
+func TestProtocolThreeReplaysExistingInstallationJournalWithoutRedelivery(t *testing.T) {
+	cp := &fakeCP{ackBatch: api.AckBatchResponse{Deliveries: []api.Delivery{{ID: 1, Status: "acked"}}}}
+	consumer := newTestNode(t, cp, &fakeDP{}, &recordingSink{})
+	record := pendingack.NewRecord(testInstallation, 1, "key", "orders", "warehouse-main", nil, "data", "sha", 1, nil, "claim")
+	if err := consumer.journal.Upsert(record); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := consumer.RunOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if count, _ := consumer.journal.Count(); count != 0 || len(cp.ackRequests) != 1 {
+		t.Fatalf("existing journal not replayed: count=%d acks=%d", count, len(cp.ackRequests))
+	}
+}
+
+func TestPriorProtocolCannotConsumeOrRetirePendingJournal(t *testing.T) {
+	cp := &fakeCP{source: api.SourceIdentity{InstallationID: testInstallation, ProtocolVersion: 2}}
+	consumer := newTestNode(t, cp, &fakeDP{}, &recordingSink{})
+	record := pendingack.NewRecord(testInstallation, 1, "key", "orders", "warehouse-main", nil, "data", "sha", 1, nil, "claim")
+	if err := consumer.journal.Upsert(record); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := consumer.RunOnce(context.Background()); err == nil {
+		t.Fatal("prior audit-completion protocol was accepted")
+	}
+	if count, _ := consumer.journal.Count(); count != 1 || cp.claimBatchCalls != 0 || len(cp.requestSources) != 0 {
+		t.Fatal("mixed versions consumed pending journal")
+	}
+}

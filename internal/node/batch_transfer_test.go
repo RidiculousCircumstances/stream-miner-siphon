@@ -36,7 +36,7 @@ type batchCutKind int
 const (
 	cutInsideFrame batchCutKind = iota
 	cutAfterPartialData
-	cutAfterUnauditedBody
+	cutAfterUnverifiedBody
 )
 
 func (p *batchFixturePlane) BatchCapacity(context.Context, api.InstallationID) (api.BatchCapacity, error) {
@@ -44,7 +44,7 @@ func (p *batchFixturePlane) BatchCapacity(context.Context, api.InstallationID) (
 	if limit == 0 {
 		limit = 8
 	}
-	return api.BatchCapacity{Version: 1, Objects: limit}, nil
+	return api.BatchCapacity{Version: 2, Objects: limit}, nil
 }
 func (p *batchFixturePlane) OpenBatch(_ context.Context, items []api.BatchDownloadItem) (io.ReadCloser, error) {
 	ids := make([]int, len(items))
@@ -79,7 +79,7 @@ func (p *batchFixturePlane) OpenBatch(_ context.Context, items []api.BatchDownlo
 				raw = append(raw, broken[:len(broken)-3]...)
 			case cutAfterPartialData:
 				raw = append(raw, batchFrame(batchstream.Data, p.body[:len(p.body)/2])...)
-			case cutAfterUnauditedBody:
+			case cutAfterUnverifiedBody:
 				raw = append(raw, batchFrame(batchstream.Data, p.body)...)
 				raw = append(raw, batchMeta(batchstream.BodyEnd, map[string]any{"delivery_id": item.DeliveryID})...)
 			default:
@@ -134,13 +134,13 @@ func TestBatchPoolRetainsExactGroupAcross429AndDrainsDurableSink(t *testing.T) {
 			return
 		}
 		events := batchEvents(t, &batchLog)
-		audited, retried := 0, false
+		verified, retried := 0, false
 		for _, row := range events {
-			audited += int(row["audited_objects"].(float64))
+			verified += int(row["verified_objects"].(float64))
 			retried = retried || row["open_attempts"].(float64) == 2
 		}
-		if audited != 32 || !retried {
-			t.Errorf("batch stream observation audited=%d retried=%v", audited, retried)
+		if verified != 32 || !retried {
+			t.Errorf("batch stream observation verified=%d retried=%v", verified, retried)
 		}
 	}()
 	seen := map[int]bool{}
@@ -166,9 +166,9 @@ func TestBatchCutNineteenRetriesOnlyUnfinishedObjectsAndAcknowledgesAll(t *testi
 	testBatchCutRecovery(t, cutInsideFrame)
 }
 
-func TestBatchFrameBoundaryEOFRetriesPartialAndUnauditedObjects(t *testing.T) {
+func TestBatchFrameBoundaryEOFRetriesPartialAndUnverifiedObjects(t *testing.T) {
 	t.Run("partial_body", func(t *testing.T) { testBatchCutRecovery(t, cutAfterPartialData) })
-	t.Run("full_body_without_audited_end", func(t *testing.T) { testBatchCutRecovery(t, cutAfterUnauditedBody) })
+	t.Run("full_body_without_verified_end", func(t *testing.T) { testBatchCutRecovery(t, cutAfterUnverifiedBody) })
 }
 
 func testBatchCutRecovery(t *testing.T, cutKind batchCutKind) {
@@ -198,7 +198,7 @@ func testBatchCutRecovery(t *testing.T, cutKind batchCutKind) {
 		t.Fatalf("only %d confirmed: %v", result.Progressed, err)
 	}
 	if len(cp.acked) != 32 {
-		t.Fatalf("partial or unaudited body was rejected instead of retried: only %d ACKs", len(cp.acked))
+		t.Fatalf("partial or unverified body was rejected instead of retried: only %d ACKs", len(cp.acked))
 	}
 	dp.mu.Lock()
 	defer dp.mu.Unlock()
@@ -211,7 +211,7 @@ func testBatchCutRecovery(t *testing.T, cutKind batchCutKind) {
 		}
 	}
 	events := batchEvents(t, &batchLog)
-	if len(events) != 2 || events[0]["decoded"] != false || events[0]["audited_objects"] != float64(18) || events[1]["decoded"] != true || events[1]["audited_objects"] != float64(14) {
+	if len(events) != 2 || events[0]["decoded"] != false || events[0]["verified_objects"] != float64(18) || events[1]["decoded"] != true || events[1]["verified_objects"] != float64(14) {
 		t.Fatalf("partial stream observations lost original outcomes: %v", events)
 	}
 	if events[0]["requested_objects"] != float64(32) || events[0]["requested_bytes"] != float64(32*len(body)) {
