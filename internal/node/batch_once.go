@@ -5,10 +5,11 @@ import (
 	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/api"
 )
 
-func (n *Node) runBatchOnce(ctx context.Context, source api.InstallationID, jobs []transfer, result RunOnceResult) RunOnceResult {
+func (n *Node) runBatchOnce(ctx context.Context, source api.InstallationID, jobs []transfer, result RunOnceResult, capacity int) RunOnceResult {
 	pool := newTransferPool(n, ctx)
 	defer pool.close(ctx)
 	pool.batch = true
+	pool.objectLimit = capacity
 	pool.negotiated = true
 	pool.source = source
 	pool.acks = n.startAcks(pool.work, source, pool.completed)

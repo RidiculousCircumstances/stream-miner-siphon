@@ -6,10 +6,11 @@ import (
 )
 
 type admissionResult struct {
-	source api.InstallationID
-	claims []api.ClaimedDelivery
-	result RunOnceResult
-	err    error
+	source   api.InstallationID
+	capacity int
+	claims   []api.ClaimedDelivery
+	result   RunOnceResult
+	err      error
 }
 
 // Only one bounded admission runs for a pool. Recovery sees a snapshot of all
@@ -24,6 +25,16 @@ func (n *Node) startAdmission(ctx context.Context, expected api.InstallationID, 
 		identity, pending, err := n.preparePoll(ctx, expected, snapshot)
 		output := admissionResult{source: identity, result: pending, err: err}
 		if err == nil && identity != "" && pending.RetryAfterSec == nil {
+			if expected == "" {
+				output.capacity, output.err = n.batchDownloadCapacity(ctx, identity)
+				if output.err != nil {
+					admitted <- output
+					return
+				}
+				if output.capacity > 0 {
+					limit = min(limit, output.capacity)
+				}
+			}
 			output.claims, output.result = n.claimDeliveries(ctx, identity, limit)
 		}
 		admitted <- output

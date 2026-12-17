@@ -20,17 +20,17 @@ func (n *Node) RunOnce(ctx context.Context) (RunOnceResult, error) {
 	if err != nil || source == "" || pending.Progressed > 0 || pending.RetryAfterSec != nil {
 		return pending, err
 	}
-	batch, err := n.batchDownloadEnabled(ctx, source)
+	capacity, err := n.batchDownloadCapacity(ctx, source)
 	if err != nil {
 		return pending, err
 	}
 	limit := min(n.cfg.BatchSize, n.cfg.DownloadConcurrency)
-	if batch {
-		limit = min(n.cfg.BatchSize, n.cfg.PrefetchCount)
+	if capacity > 0 {
+		limit = min(n.cfg.BatchSize, n.cfg.PrefetchCount, capacity)
 	}
 	jobs, result := n.claimTransfers(ctx, source, limit)
-	if batch {
-		return n.runBatchOnce(ctx, source, jobs, result), nil
+	if capacity > 0 {
+		return n.runBatchOnce(ctx, source, jobs, result, capacity), nil
 	}
 	completed := make(chan claimResult, len(jobs))
 	work, cancel := context.WithCancel(context.WithoutCancel(ctx))

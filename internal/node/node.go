@@ -75,6 +75,7 @@ type RunOnceResult struct {
 
 type claimResult struct {
 	streamDone    bool
+	streamObjects int
 	parked        bool
 	retryDownload bool
 	deliveryID    int
@@ -196,12 +197,14 @@ func (n *Node) grantTransfers(ctx context.Context, source api.InstallationID, cl
 			ClaimToken: claim.ClaimToken,
 		})
 	}
-	grantBatch, err := n.dp.DownloadGrantsBatch(ctx, source, n.cfg.DestinationAlias, grantItems)
+	started := time.Now()
+	grantBatch, err := n.grantBatchWithRetry(ctx, source, claims, grantItems)
 	if err != nil {
 		n.logOperation("grant", "error", failureReason(err), 0)
 		return nil, RunOnceResult{Seen: len(claims), RetryAfterSec: apiRetryAfter(err)}
 	}
 
+	n.logger.Info("siphon_grant_rpc", "objects", len(grantItems), "elapsed_ms", float64(time.Since(started).Microseconds())/1000)
 	if !validGrantBatch(grantItems, grantBatch) {
 		n.logOperation("grant", "error", reasonProcessing, 0)
 		after := defaultRetryAfterSec

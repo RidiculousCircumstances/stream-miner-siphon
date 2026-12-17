@@ -511,3 +511,15 @@ and joins the idle wait so the free slot can be refilled immediately. The wait
 stays within the configured polling interval, a 20-second server cap and 80% of
 the Control Plane HTTP timeout. Connection failures retain polling/backoff.
 Shutdown joins the wait before draining downloads. Broker access is unnecessary.
+
+### Bounded batch admission
+
+With batch downloads enabled, the serving Data Plane must advertise positive
+`object_admission` global/source object budgets in `/ready`. The node pins the
+installation and limits actual in-flight objects independently of worker count.
+Bodies remain byte-bounded through sink/journal completion; slow sinks stop
+new admission. Multiple nodes may still receive429 from shared source capacity;
+retries preserve exact unfinished identities, Retry-After, jitter and expiry.
+`grant_rpc` timing excludes the prefetch wait previously included in the
+per-delivery grant event. Batch logs separate read/retry wait and remaining sink
+time; these overlapping intervals are not CPU measurements.

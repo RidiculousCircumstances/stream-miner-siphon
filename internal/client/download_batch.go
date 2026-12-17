@@ -14,37 +14,44 @@ import (
 	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/batchstream"
 )
 
-// BatchVersion negotiates before any body is sent. A service/network error is
+// BatchCapacity negotiates before any body is sent. A service/network error is
 // an error; only an explicit capability response can select the legacy path.
-func (c *DataPlane) BatchVersion(ctx context.Context, source api.InstallationID) (int, error) {
+func (c *DataPlane) BatchCapacity(ctx context.Context, source api.InstallationID) (api.BatchCapacity, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/ready", nil)
 	if err != nil {
-		return 0, err
+		return api.BatchCapacity{}, err
 	}
 	response, err := c.client.Do(request)
 	if err != nil {
-		return 0, err
+		return api.BatchCapacity{}, err
 	}
 	if err = errorFromResponse(response); err != nil {
-		return 0, err
+		return api.BatchCapacity{}, err
 	}
 	defer response.Body.Close()
 	var ready struct {
 		api.SourceIdentity
-		Versions []int `json:"batch_stream_versions"`
+		Versions  []int `json:"batch_stream_versions"`
+		Admission struct {
+			Global int `json:"global_objects"`
+			Source int `json:"source_objects"`
+		} `json:"object_admission"`
 	}
 	if err = json.NewDecoder(io.LimitReader(response.Body, 64*1024)).Decode(&ready); err != nil {
-		return 0, err
+		return api.BatchCapacity{}, err
 	}
 	if err = ready.SourceIdentity.Require(source); err != nil {
-		return 0, err
+		return api.BatchCapacity{}, err
 	}
 	for _, version := range ready.Versions {
 		if version == 1 {
-			return 1, nil
+			if ready.Admission.Global <= 0 || ready.Admission.Source <= 0 {
+				return api.BatchCapacity{}, fmt.Errorf("batch data plane has no positive object admission budget")
+			}
+			return api.BatchCapacity{Version: 1, Objects: min(ready.Admission.Global, ready.Admission.Source, batchstream.MaxItems)}, nil
 		}
 	}
-	return 0, nil
+	return api.BatchCapacity{}, nil
 }
 
 func (c *DataPlane) OpenBatch(ctx context.Context, items []api.BatchDownloadItem) (io.ReadCloser, error) {

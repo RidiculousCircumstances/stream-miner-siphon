@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"sync"
+	"time"
 
 	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/api"
 	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/sink"
@@ -13,7 +14,7 @@ import (
 )
 
 type batchPlane interface {
-	BatchVersion(context.Context, api.InstallationID) (int, error)
+	BatchCapacity(context.Context, api.InstallationID) (api.BatchCapacity, error)
 	OpenBatch(context.Context, []api.BatchDownloadItem) (io.ReadCloser, error)
 }
 type objectPlane struct {
@@ -54,18 +55,22 @@ func (s boundedSpoolSink) ForgetPublication(source api.InstallationID, id int) e
 }
 
 type batchReceiver struct {
-	node        *Node
-	ctx         context.Context
-	jobs        map[int]transfer
-	writers     map[int]*io.PipeWriter
-	audited     int
-	terminal    map[int]bool
-	refused     map[int]bool
-	failed      chan claimResult
-	completed   chan<- claimResult
-	acks        *ackQueue
-	wait        sync.WaitGroup
-	sinkCredits chan struct{}
+	node         *Node
+	ctx          context.Context
+	jobs         map[int]transfer
+	writers      map[int]*io.PipeWriter
+	audited      int
+	rateLimits   map[string]int
+	retryWait    time.Duration
+	readDuration time.Duration
+	sinkTail     time.Duration
+	terminal     map[int]bool
+	refused      map[int]bool
+	failed       chan claimResult
+	completed    chan<- claimResult
+	acks         *ackQueue
+	wait         sync.WaitGroup
+	sinkCredits  chan struct{}
 }
 
 func (r *batchReceiver) Open(id int) (io.Writer, error) {

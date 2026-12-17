@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"sync"
 	"time"
 
 	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/api"
@@ -33,14 +34,18 @@ func earliestBatchGrant(jobs []transfer) api.DownloadGrant {
 	return earliest
 }
 func (n *Node) runBatch(ctx context.Context, jobs []transfer, completed chan<- claimResult, acks *ackQueue, credits chan struct{}) {
-	defer func() { completed <- claimResult{streamDone: true} }()
+	var release sync.Once
+	// Capture the original reservation, even if a failed attempt retries a subset.
+	reserved := len(jobs)
+	networkDone := func() { release.Do(func() { completed <- claimResult{streamDone: true, streamObjects: reserved} }) }
+	defer networkDone()
 	for attempt := 0; len(jobs) > 0; attempt++ {
-		receiver, err := n.batchAttempt(ctx, jobs, completed, acks, credits)
+		receiver, err := n.batchAttempt(ctx, jobs, completed, acks, credits, networkDone)
 		retryJobs := []transfer{}
 		failures := []claimResult{}
 		for len(receiver.failed) > 0 {
 			result := <-receiver.failed
-			if result.progressed || receiver.refused[result.deliveryID] || !retryableBatchFailure(err) {
+			if err == nil || result.progressed || receiver.refused[result.deliveryID] || !retryableBatchFailure(err) {
 				completed <- result
 				continue
 			}
@@ -61,8 +66,8 @@ func (n *Node) runBatch(ctx context.Context, jobs []transfer, completed chan<- c
 		jobs = retryJobs
 	}
 }
-func (n *Node) batchAttempt(ctx context.Context, jobs []transfer, completed chan<- claimResult, acks *ackQueue, credits chan struct{}) (receiver *batchReceiver, attemptErr error) {
-	receiver = &batchReceiver{node: n, ctx: ctx, jobs: map[int]transfer{}, writers: map[int]*io.PipeWriter{}, terminal: map[int]bool{}, refused: map[int]bool{}, failed: make(chan claimResult, len(jobs)), completed: completed, acks: acks, sinkCredits: credits}
+func (n *Node) batchAttempt(ctx context.Context, jobs []transfer, completed chan<- claimResult, acks *ackQueue, credits chan struct{}, networkDone func()) (receiver *batchReceiver, attemptErr error) {
+	receiver = &batchReceiver{node: n, rateLimits: map[string]int{}, ctx: ctx, jobs: map[int]transfer{}, writers: map[int]*io.PipeWriter{}, terminal: map[int]bool{}, refused: map[int]bool{}, failed: make(chan claimResult, len(jobs)), completed: completed, acks: acks, sinkCredits: credits}
 	started := time.Now()
 	openedAttempts := 0
 	defer func() { n.logBatchAttempt(jobs, receiver, openedAttempts, started, attemptErr) }()
@@ -76,11 +81,33 @@ func (n *Node) batchAttempt(ctx context.Context, jobs []transfer, completed chan
 		items = append(items, api.BatchDownloadItem{DeliveryID: id, Grant: job.grant})
 	}
 	earliest := earliestBatchGrant(jobs)
-	openedAttempts++
-	body, err := n.dp.(batchPlane).OpenBatch(ctx, items)
-	for err != nil && rateLimitedDownload(err) && n.waitDownloadRetry(ctx, earliest, apiRetryAfter(err)) {
+	var body io.ReadCloser
+	var err error
+	for attempt := 0; attempt < n.cfg.RetryAttempts; attempt++ {
+		if !time.Now().Before(earliest.ExpiresAt) {
+			err = api.ProtocolError{Message: "batch grant expired before download"}
+			break
+		}
 		openedAttempts++
 		body, err = n.dp.(batchPlane).OpenBatch(ctx, items)
+		if err == nil {
+			break
+		}
+		if !rateLimitedDownload(err) {
+			break
+		}
+		var remote client.APIError
+		errors.As(err, &remote)
+		scope := remote.AdmissionScope
+		if scope == "" {
+			scope = "unspecified"
+		}
+		receiver.rateLimits[scope]++
+		waiting := time.Now()
+		if attempt+1 >= n.cfg.RetryAttempts || !n.waitDownloadRetry(ctx, earliest, apiRetryAfter(err)) {
+			break
+		}
+		receiver.retryWait += time.Since(waiting)
 	}
 	if err != nil {
 		receiver.Abort(err)
@@ -91,6 +118,12 @@ func (n *Node) batchAttempt(ctx context.Context, jobs []transfer, completed chan
 	if err != nil {
 		n.logOperation("download", "error", failureReason(err), 0)
 	}
+	if err == nil {
+		networkDone()
+	}
+	receiver.readDuration = time.Since(started)
+	sinkStarted := time.Now()
 	receiver.wait.Wait()
+	receiver.sinkTail = time.Since(sinkStarted)
 	return receiver, err
 }

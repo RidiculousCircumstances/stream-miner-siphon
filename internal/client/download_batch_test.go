@@ -16,10 +16,11 @@ func TestBatchNegotiationPreservesLegacyCapabilityAndSourceFence(t *testing.T) {
 		version   int
 		wantError bool
 	}{
+		{"missing-budget", 200, `{"installation_id":"11111111-1111-4111-8111-111111111111","protocol_version":2,"batch_stream_versions":[1]}`, 0, true},
 		{"legacy", 200, `{"installation_id":"11111111-1111-4111-8111-111111111111","protocol_version":2}`, 0, false},
-		{"batch", 200, `{"installation_id":"11111111-1111-4111-8111-111111111111","protocol_version":2,"batch_stream_versions":[1]}`, 1, false},
+		{"batch", 200, `{"installation_id":"11111111-1111-4111-8111-111111111111","protocol_version":2,"batch_stream_versions":[1],"object_admission":{"global_objects":32,"source_objects":8}}`, 1, false},
 		{"unknown-version", 200, `{"installation_id":"11111111-1111-4111-8111-111111111111","protocol_version":2,"batch_stream_versions":[99]}`, 0, false},
-		{"wrong-source", 200, `{"installation_id":"22222222-2222-4222-8222-222222222222","protocol_version":2,"batch_stream_versions":[1]}`, 0, true},
+		{"wrong-source", 200, `{"installation_id":"22222222-2222-4222-8222-222222222222","protocol_version":2,"batch_stream_versions":[1],"object_admission":{"global_objects":32,"source_objects":8}}`, 0, true},
 		{"wrong-protocol", 200, `{"installation_id":"11111111-1111-4111-8111-111111111111","protocol_version":1}`, 0, true},
 		{"unavailable", 503, `{}`, 0, true},
 		{"unauthorized", 401, `{}`, 0, true},
@@ -38,9 +39,9 @@ func TestBatchNegotiationPreservesLegacyCapabilityAndSourceFence(t *testing.T) {
 				t.Fatal(err)
 			}
 			plane.client = server.Client()
-			version, err := plane.BatchVersion(context.Background(), testInstallation)
-			if (err != nil) != tc.wantError || version != tc.version {
-				t.Fatalf("version=%d error=%v", version, err)
+			version, err := plane.BatchCapacity(context.Background(), testInstallation)
+			if (err != nil) != tc.wantError || version.Version != tc.version {
+				t.Fatalf("version=%+v error=%v", version, err)
 			}
 		})
 	}

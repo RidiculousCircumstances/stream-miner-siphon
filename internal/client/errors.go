@@ -10,12 +10,15 @@ import (
 	"time"
 )
 
+const admissionScopeHeader = "X-Export-Admission-Scope"
+
 type APIError struct {
-	Message       string
-	StatusCode    int
-	ReasonCode    string
-	Retryable     bool
-	RetryAfterSec *int
+	Message        string
+	StatusCode     int
+	ReasonCode     string
+	AdmissionScope string
+	Retryable      bool
+	RetryAfterSec  *int
 }
 
 func (e APIError) Error() string {
@@ -56,12 +59,19 @@ func errorFromResponse(response *http.Response) error {
 		}
 		reason = bodyReason
 	}
+	scope := response.Header.Get(admissionScopeHeader)
+	switch scope {
+	case "global", "source", "ticket":
+	default:
+		scope = ""
+	}
 	return APIError{
-		Message:       message,
-		StatusCode:    response.StatusCode,
-		ReasonCode:    reason,
-		Retryable:     response.StatusCode == http.StatusTooManyRequests || response.StatusCode >= 500,
-		RetryAfterSec: retryAfterSeconds(response),
+		AdmissionScope: scope,
+		Message:        message,
+		StatusCode:     response.StatusCode,
+		ReasonCode:     reason,
+		Retryable:      response.StatusCode == http.StatusTooManyRequests || response.StatusCode >= 500,
+		RetryAfterSec:  retryAfterSeconds(response),
 	}
 }
 

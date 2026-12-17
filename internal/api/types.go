@@ -66,10 +66,11 @@ type NodeHeartbeatRequest struct {
 }
 
 type Delivery struct {
-	ID           int    `json:"id"`
-	DatasetID    *int   `json:"dataset_id"`
-	Status       string `json:"status"`
-	AttemptCount int    `json:"attempt_count"`
+	ID           int        `json:"id"`
+	DatasetID    *int       `json:"dataset_id"`
+	Status       string     `json:"status"`
+	AttemptCount int        `json:"attempt_count"`
+	ClaimedUntil *time.Time `json:"claimed_until"`
 }
 
 type DeliveryEnvelope struct {
@@ -197,4 +198,10 @@ func (format DatasetFormat) Validate() error {
 type BatchDownloadItem struct {
 	DeliveryID int
 	Grant      DownloadGrant
+}
+
+// BatchCapacity is negotiated from the serving Data Plane, never inferred from worker count.
+type BatchCapacity struct {
+	Version int
+	Objects int
 }

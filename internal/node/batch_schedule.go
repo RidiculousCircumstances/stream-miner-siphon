@@ -10,41 +10,35 @@ import (
 	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/sink"
 )
 
-func (n *Node) batchDownloadEnabled(ctx context.Context, source api.InstallationID) (bool, error) {
+func (n *Node) batchDownloadCapacity(ctx context.Context, source api.InstallationID) (int, error) {
 	if n.cfg.DownloadBatchSize <= 0 {
-		return false, nil
+		return 0, nil
 	}
 	plane, ok := n.dp.(batchPlane)
 	if !ok {
-		return false, fmt.Errorf("configured batch download requires a capable data plane client")
+		return 0, fmt.Errorf("configured batch download requires a capable data plane client")
 	}
-	version, err := plane.BatchVersion(ctx, source)
+	capacity, err := plane.BatchCapacity(ctx, source)
 	if err != nil {
-		return false, err
+		return 0, err
 	}
 	_, spooled := n.sink.(sink.Spooled)
-	return version == 1 && spooled, nil
-}
-func (p *transferPool) negotiateBatch(source api.InstallationID) error {
-	if p.negotiated {
-		return nil
+	if capacity.Version != 1 || !spooled {
+		return 0, nil
 	}
-	enabled, err := p.node.batchDownloadEnabled(p.admission, source)
-	if err != nil {
-		return err
+	if capacity.Objects <= 0 || capacity.Objects > batchstream.MaxItems {
+		return 0, api.ProtocolError{Message: "invalid data plane object budget"}
 	}
-	p.negotiated = true
-	p.batch = enabled
-	return nil
+	return capacity.Objects, nil
 }
 func (p *transferPool) dispatchReady() {
 	if !p.batch || time.Now().Before(p.backoffUntil) {
 		return
 	}
-	for len(p.ready) > 0 && p.streams < p.node.cfg.DownloadConcurrency {
+	for len(p.ready) > 0 && p.streams < p.node.cfg.DownloadConcurrency && p.networkObjects < p.objectLimit {
 		count := 0
 		var bytes int64
-		budget := p.node.cfg.PrefetchBytes - p.downloadBytes
+		budget := min(p.node.cfg.PrefetchBytes, p.node.cfg.SpoolMaxBytes) - p.downloadBytes
 		first := p.ready[0].grant
 		legacy := first.Format != api.FormatRaw || first.SizeBytes > batchstream.MaxBytes
 		if legacy {
@@ -56,7 +50,7 @@ func (p *transferPool) dispatchReady() {
 			count = 1
 			bytes = first.SizeBytes
 		} else {
-			for count < len(p.ready) && count < p.node.cfg.DownloadBatchSize {
+			for count < len(p.ready) && count < p.node.cfg.DownloadBatchSize && count < p.objectLimit-p.networkObjects {
 				grant := p.ready[count].grant
 				if grant.Format != api.FormatRaw || grant.SizeBytes < 0 || grant.SizeBytes > batchstream.MaxBytes || bytes+grant.SizeBytes > batchstream.MaxBytes || bytes+grant.SizeBytes > budget {
 					break
@@ -79,16 +73,19 @@ func (p *transferPool) dispatchReady() {
 		p.pending -= count
 		p.downloads += count
 		p.streams++
+		p.networkObjects += count
 		p.downloadBytes += bytes
 		for _, job := range jobs {
 			p.objectBytes[claimedDeliveryID(job.claim)] = job.grant.SizeBytes
 		}
+		p.node.logger.Info("siphon_admission", "active_objects", p.active, "network_objects", p.networkObjects,
+			"body_bytes", p.downloadBytes, "object_limit", p.objectLimit, "group_objects", count)
 		p.batchWait.Add(1)
 		go func() {
 			defer p.batchWait.Done()
 			if legacy {
 				p.node.runTransfer(p.work, jobs[0], p.completed, p.acks)
-				p.completed <- claimResult{streamDone: true}
+				p.completed <- claimResult{streamDone: true, streamObjects: 1}
 			} else {
 				p.node.runBatch(p.work, jobs, p.completed, p.acks, p.sinkCredits)
 			}

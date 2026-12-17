@@ -8,30 +8,31 @@ import (
 )
 
 type transferPool struct {
-	batch, negotiated          bool
-	streams                    int
-	ready                      []transfer
-	objectBytes                map[int]int64
-	downloadBytes              int64
-	sinkCredits                chan struct{}
-	batchWait                  sync.WaitGroup
-	node                       *Node
-	work                       context.Context
-	cancel                     context.CancelFunc
-	admission                  context.Context
-	cancelAdmission            context.CancelFunc
-	completed                  chan claimResult
-	claiming                   chan admissionResult
-	granting                   chan grantAdmission
-	awaitingGrants             [][]api.ClaimedDelivery
-	activeIDs                  map[int]bool
-	active, downloads, pending int
-	source                     api.InstallationID
-	acks                       *ackQueue
-	nextPoll, backoffUntil     time.Time
-	queueEmpty                 bool
-	waitResult                 chan error
-	waitCancel                 context.CancelFunc
+	batch, negotiated           bool
+	streams                     int
+	objectLimit, networkObjects int
+	ready                       []transfer
+	objectBytes                 map[int]int64
+	downloadBytes               int64
+	sinkCredits                 chan struct{}
+	batchWait                   sync.WaitGroup
+	node                        *Node
+	work                        context.Context
+	cancel                      context.CancelFunc
+	admission                   context.Context
+	cancelAdmission             context.CancelFunc
+	completed                   chan claimResult
+	claiming                    chan admissionResult
+	granting                    chan grantAdmission
+	awaitingGrants              [][]api.ClaimedDelivery
+	activeIDs                   map[int]bool
+	active, downloads, pending  int
+	source                      api.InstallationID
+	acks                        *ackQueue
+	nextPoll, backoffUntil      time.Time
+	queueEmpty                  bool
+	waitResult                  chan error
+	waitCancel                  context.CancelFunc
 }
 
 func newTransferPool(n *Node, ctx context.Context) *transferPool {
@@ -45,19 +46,27 @@ func (p *transferPool) free() int {
 		return min(p.node.cfg.DownloadConcurrency-p.downloads-p.pending, p.node.cfg.PrefetchCount-p.active)
 	}
 	if p.batch {
-		return min(p.node.cfg.PrefetchCount-p.pending-p.downloads, p.node.cfg.PrefetchCount+ackBatchLimit-p.active)
+		return p.workLimit() - p.active
 	}
 	return min(p.node.cfg.DownloadConcurrency-p.downloads-p.pending, p.node.cfg.DownloadConcurrency+ackBatchLimit-p.active)
 }
 
 func (p *transferPool) schedule() {
 	p.dispatchReady()
-	if p.granting == nil && len(p.awaitingGrants) > 0 && !time.Now().Before(p.backoffUntil) {
+	if p.granting == nil && len(p.awaitingGrants) > 0 && p.canGrant() && !time.Now().Before(p.backoffUntil) {
 		claims := p.awaitingGrants[0]
-		p.awaitingGrants = p.awaitingGrants[1:]
+		count := len(claims)
+		if p.batch {
+			count = p.grantLimit(claims)
+		}
+		p.awaitingGrants[0] = claims[count:]
+		claims = claims[:count]
+		if len(p.awaitingGrants[0]) == 0 {
+			p.awaitingGrants = p.awaitingGrants[1:]
+		}
 		p.granting = p.node.startGrants(p.admission, p.source, claims)
 	}
-	if p.claiming == nil && p.free() > 0 && !time.Now().Before(p.nextPoll) {
+	if p.claiming == nil && p.canClaim() && !time.Now().Before(p.nextPoll) {
 		p.stopWait()
 		p.claiming = p.node.startAdmission(p.admission, p.source, p.activeIDs, min(p.node.cfg.BatchSize, p.free()))
 	}
@@ -68,8 +77,10 @@ func (p *transferPool) admit(outcome admissionResult) error {
 		return outcome.err
 	}
 	if outcome.source != "" {
-		if err := p.negotiateBatch(outcome.source); err != nil {
-			return err
+		if !p.negotiated {
+			p.objectLimit = outcome.capacity
+			p.batch = outcome.capacity > 0
+			p.negotiated = true
 		}
 		p.source = outcome.source
 		if p.acks == nil {
@@ -125,6 +136,7 @@ func (p *transferPool) granted(outcome grantAdmission) {
 func (p *transferPool) complete(item claimResult) {
 	if item.streamDone {
 		p.streams--
+		p.networkObjects -= item.streamObjects
 		return
 	}
 	if item.parked {
@@ -158,10 +170,10 @@ func (p *transferPool) backoff(after *int) {
 
 func (p *transferPool) delay() time.Duration {
 	delay := p.node.cfg.PollInterval
-	if p.claiming == nil && p.free() > 0 {
+	if p.claiming == nil && p.canClaim() {
 		delay = min(delay, max(0, time.Until(p.nextPoll)))
 	}
-	if p.granting == nil && len(p.awaitingGrants) > 0 {
+	if p.granting == nil && len(p.awaitingGrants) > 0 && p.canGrant() {
 		delay = min(delay, max(0, time.Until(p.backoffUntil)))
 	}
 	return delay
@@ -215,4 +227,48 @@ func (p *transferPool) close(ctx context.Context) {
 		p.acks.close()
 	}
 	p.cancel()
+}
+
+func (p *transferPool) canGrant() bool {
+	return !p.batch || (len(p.ready) == 0 && len(p.awaitingGrants) > 0 && p.grantLimit(p.awaitingGrants[0]) > 0)
+}
+
+func (p *transferPool) workLimit() int {
+	// Room for a bounded completed group prevents fragmenting every refill into
+	// singleton claims when one sink/ACK finishes ahead of its peers.
+	return min(p.node.cfg.PrefetchCount, p.objectLimit+min(p.objectLimit, max(p.node.cfg.DownloadConcurrency, p.node.cfg.DownloadBatchSize)))
+}
+func (p *transferPool) canClaim() bool {
+	if !p.batch {
+		return p.free() > 0
+	}
+	return p.free() >= min(p.node.cfg.BatchSize, p.workLimit()) && p.downloadBytes < min(p.node.cfg.PrefetchBytes, p.node.cfg.SpoolMaxBytes)
+}
+
+// At most one compatible ready group may have a grant ahead of network work.
+// It owns bounded client capacity, never server credits, and removes a Grant
+// round trip from the refill path without building an expiring prefetch queue.
+func (p *transferPool) grantLimit(claims []api.ClaimedDelivery) int {
+	limit := min(len(claims), p.objectLimit, p.node.cfg.DownloadBatchSize)
+	available := min(p.node.cfg.PrefetchBytes, p.node.cfg.SpoolMaxBytes) - p.downloadBytes
+	var bytes int64
+	count := 0
+	for count < limit {
+		envelope := claims[count].Envelope
+		if envelope == nil {
+			return count + 1
+		} // Normal validation reports the malformed item.
+		if envelope.SizeBytes < 0 {
+			return count + 1
+		}
+		if envelope.SizeBytes > available-bytes {
+			if count == 0 && p.downloads == 0 {
+				return 1
+			} // Existing bounded oversized path.
+			break
+		}
+		bytes += envelope.SizeBytes
+		count++
+	}
+	return count
 }

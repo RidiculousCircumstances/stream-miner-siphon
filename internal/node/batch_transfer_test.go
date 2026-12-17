@@ -28,6 +28,7 @@ type batchFixturePlane struct {
 	cutKind  batchCutKind
 	cutSent  bool
 	groups   [][]int
+	budget   int
 }
 
 type batchCutKind int
@@ -38,8 +39,12 @@ const (
 	cutAfterUnauditedBody
 )
 
-func (p *batchFixturePlane) BatchVersion(context.Context, api.InstallationID) (int, error) {
-	return 1, nil
+func (p *batchFixturePlane) BatchCapacity(context.Context, api.InstallationID) (api.BatchCapacity, error) {
+	limit := p.budget
+	if limit == 0 {
+		limit = 8
+	}
+	return api.BatchCapacity{Version: 1, Objects: limit}, nil
 }
 func (p *batchFixturePlane) OpenBatch(_ context.Context, items []api.BatchDownloadItem) (io.ReadCloser, error) {
 	ids := make([]int, len(items))
@@ -111,6 +116,7 @@ func TestBatchPoolRetainsExactGroupAcross429AndDrainsDurableSink(t *testing.T) {
 	n := newTestNode(t, cp, dp, writer)
 	var batchLog bytes.Buffer
 	n.logger = slog.New(slog.NewJSONHandler(&batchLog, nil))
+	n.cfg.RetryAttempts = 2
 	n.cfg.DownloadConcurrency = 2
 	n.cfg.DownloadBatchSize = 8
 	n.cfg.PrefetchCount = 16
@@ -171,7 +177,7 @@ func testBatchCutRecovery(t *testing.T, cutKind batchCutKind) {
 	cp := &poolControlPlane{total: 32, acked: make(chan int, 64)}
 	grant := testGrant(body)
 	grant.ExpiresAt = time.Now().Add(time.Minute)
-	dp := &batchFixturePlane{poolDataPlane: poolDataPlane{grant: grant}, body: body, attempts: map[string]int{}, truncate: true, cutKind: cutKind}
+	dp := &batchFixturePlane{poolDataPlane: poolDataPlane{grant: grant}, body: body, attempts: map[string]int{}, truncate: true, cutKind: cutKind, budget: 32}
 	writer, err := sink.NewFile(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
