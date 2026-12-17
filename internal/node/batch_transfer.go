@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"sync"
@@ -114,6 +115,11 @@ func (r *batchReceiver) Refuse(id int, reason string) error {
 	return nil
 }
 func (r *batchReceiver) Abort(err error) {
+	if errors.Is(err, io.EOF) {
+		// Only Complete may close an object with EOF after its audited End.
+		// A batch boundary EOF must remain an error in the object's spool reader.
+		err = fmt.Errorf("batch ended before audited completion: %w", io.ErrUnexpectedEOF)
+	}
 	for id := range r.jobs {
 		if r.terminal[id] {
 			continue

@@ -25,9 +25,18 @@ type batchFixturePlane struct {
 	attempts map[string]int
 	rejected string
 	truncate bool
+	cutKind  batchCutKind
 	cutSent  bool
 	groups   [][]int
 }
+
+type batchCutKind int
+
+const (
+	cutInsideFrame batchCutKind = iota
+	cutAfterPartialData
+	cutAfterUnauditedBody
+)
 
 func (p *batchFixturePlane) BatchVersion(context.Context, api.InstallationID) (int, error) {
 	return 1, nil
@@ -59,8 +68,18 @@ func (p *batchFixturePlane) OpenBatch(_ context.Context, items []api.BatchDownlo
 	for _, item := range items {
 		raw = append(raw, batchMeta(batchstream.Begin, map[string]any{"delivery_id": item.DeliveryID, "size_bytes": len(p.body), "sha256": item.Grant.SHA256})...)
 		if cut && item.DeliveryID == 19 {
-			broken := batchFrame(batchstream.Data, p.body)
-			raw = append(raw, broken[:len(broken)-3]...)
+			switch p.cutKind {
+			case cutInsideFrame:
+				broken := batchFrame(batchstream.Data, p.body)
+				raw = append(raw, broken[:len(broken)-3]...)
+			case cutAfterPartialData:
+				raw = append(raw, batchFrame(batchstream.Data, p.body[:len(p.body)/2])...)
+			case cutAfterUnauditedBody:
+				raw = append(raw, batchFrame(batchstream.Data, p.body)...)
+				raw = append(raw, batchMeta(batchstream.BodyEnd, map[string]any{"delivery_id": item.DeliveryID})...)
+			default:
+				return nil, fmt.Errorf("invalid fixture cut kind %d", p.cutKind)
+			}
 			return io.NopCloser(bytes.NewReader(raw)), nil
 		}
 		raw = append(raw, batchFrame(batchstream.Data, p.body)...)
@@ -138,11 +157,21 @@ func TestBatchPoolRetainsExactGroupAcross429AndDrainsDurableSink(t *testing.T) {
 }
 
 func TestBatchCutNineteenRetriesOnlyUnfinishedObjectsAndAcknowledgesAll(t *testing.T) {
+	testBatchCutRecovery(t, cutInsideFrame)
+}
+
+func TestBatchFrameBoundaryEOFRetriesPartialAndUnauditedObjects(t *testing.T) {
+	t.Run("partial_body", func(t *testing.T) { testBatchCutRecovery(t, cutAfterPartialData) })
+	t.Run("full_body_without_audited_end", func(t *testing.T) { testBatchCutRecovery(t, cutAfterUnauditedBody) })
+}
+
+func testBatchCutRecovery(t *testing.T, cutKind batchCutKind) {
+	t.Helper()
 	body := []byte("opaque resumed body")
 	cp := &poolControlPlane{total: 32, acked: make(chan int, 64)}
 	grant := testGrant(body)
 	grant.ExpiresAt = time.Now().Add(time.Minute)
-	dp := &batchFixturePlane{poolDataPlane: poolDataPlane{grant: grant}, body: body, attempts: map[string]int{}, truncate: true}
+	dp := &batchFixturePlane{poolDataPlane: poolDataPlane{grant: grant}, body: body, attempts: map[string]int{}, truncate: true, cutKind: cutKind}
 	writer, err := sink.NewFile(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -161,6 +190,9 @@ func TestBatchCutNineteenRetriesOnlyUnfinishedObjectsAndAcknowledgesAll(t *testi
 	result, err := n.RunOnce(ctx)
 	if err != nil || result.Progressed != 32 {
 		t.Fatalf("only %d confirmed: %v", result.Progressed, err)
+	}
+	if len(cp.acked) != 32 {
+		t.Fatalf("partial or unaudited body was rejected instead of retried: only %d ACKs", len(cp.acked))
 	}
 	dp.mu.Lock()
 	defer dp.mu.Unlock()

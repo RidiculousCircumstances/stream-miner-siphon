@@ -423,6 +423,11 @@ End frames; they do not imply sink persistence or Export ACK. Use the existing
 sink and ACK events/journal for those boundaries. Unfinished objects in a cut
 stream remain retryable, and a successful decode is distinct from a partial
 stream with earlier audited objects.
+EOF before an object's audited End is a failed download, including EOF exactly
+between frames after all body bytes arrived. It cannot authorize sink persistence
+or ACK. The node retries only unfinished objects and retains earlier audited
+completions; a partially received object is not rejected as a checksum failure
+merely because the framed transport ended.
 
 `prefetch_count` defaults to 32 and bounds prepared plus downloading objects,
 independently of HTTP stream and sink concurrency. It must be at least the group
