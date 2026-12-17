@@ -47,6 +47,7 @@ func (n *Node) startAcks(ctx context.Context, source api.InstallationID, complet
 			}
 			result := n.ackCompletedBatch(ctx, source, requests)
 			for _, item := range items {
+				item.acked = result.accepted[item.deliveryID]
 				item.retryAfterSec = maxRetryAfter(item.retryAfterSec, result.RetryAfterSec)
 				completed <- item
 			}

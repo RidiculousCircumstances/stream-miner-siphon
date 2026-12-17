@@ -200,6 +200,8 @@ type BatchDownloadItem struct {
 	Grant      DownloadGrant
 }
 
+const InstallationMismatchReason = "export_installation_mismatch"
+
 // BatchCapacity is negotiated from the serving Data Plane, never inferred from worker count.
 type BatchCapacity struct {
 	Version int

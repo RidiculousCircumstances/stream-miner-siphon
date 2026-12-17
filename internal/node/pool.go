@@ -29,6 +29,9 @@ func (n *Node) RunOnce(ctx context.Context) (RunOnceResult, error) {
 		limit = min(n.cfg.BatchSize, n.cfg.PrefetchCount, capacity)
 	}
 	jobs, result := n.claimTransfers(ctx, source, limit)
+	if result.fatal != nil {
+		return result, result.fatal
+	}
 	if capacity > 0 {
 		return n.runBatchOnce(ctx, source, jobs, result, capacity), nil
 	}

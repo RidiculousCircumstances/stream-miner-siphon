@@ -51,6 +51,9 @@ func (p *transferPool) dispatchReady() {
 			bytes = first.SizeBytes
 		} else {
 			for count < len(p.ready) && count < p.node.cfg.DownloadBatchSize && count < p.objectLimit-p.networkObjects {
+				if !sameClaimRoute(p.ready[0].claim, p.ready[count].claim) {
+					break
+				}
 				grant := p.ready[count].grant
 				if grant.Format != api.FormatRaw || grant.SizeBytes < 0 || grant.SizeBytes > batchstream.MaxBytes || bytes+grant.SizeBytes > batchstream.MaxBytes || bytes+grant.SizeBytes > budget {
 					break

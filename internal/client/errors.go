@@ -3,6 +3,7 @@ package client
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/api"
 	"io"
 	"net/http"
 	"strconv"
@@ -58,6 +59,9 @@ func errorFromResponse(response *http.Response) error {
 			message = bodyMessage
 		}
 		reason = bodyReason
+	}
+	if reason == api.InstallationMismatchReason {
+		return api.ProtocolError{Message: "installation changed during active delivery; restart the node"}
 	}
 	scope := response.Header.Get(admissionScopeHeader)
 	switch scope {

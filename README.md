@@ -523,3 +523,16 @@ retries preserve exact unfinished identities, Retry-After, jitter and expiry.
 `grant_rpc` timing excludes the prefetch wait previously included in the
 per-delivery grant event. Batch logs separate read/retry wait and remaining sink
 time; these overlapping intervals are not CPU measurements.
+
+### Ready groups and control work
+
+An active pool keeps its discovered installation pinned and still authenticates
+and fences each server operation. It rediscovers on idle/retry; an installation
+mismatch stops processing. Logical Grant groups may combine already ready claims
+only within the same installation/feed/source group/consumer/destination and
+opaque source key. Download groups split within negotiated object/byte limits;
+there is no extra fill timer. Expired members never discard live neighbours.
+ACKs keep the existing32-item/15ms bound. `siphon_ack_accepted` reports the accepted
+IDs immediately after a validated server response; successful journal deletion
+and the older per-delivery ACK log follow separately. Partial failures retain
+only unfinished journal records for exact replay after restart.

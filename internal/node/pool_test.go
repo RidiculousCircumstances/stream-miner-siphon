@@ -293,26 +293,26 @@ func TestPoolReceivesNewWorkDuringIdleWaitAndJoinsWaitOnShutdown(t *testing.T) {
 	}
 }
 
-type blockingReadinessControlPlane struct {
+type blockingAdmissionControlPlane struct {
 	poolControlPlane
-	readinessCalls atomic.Int32
+	admissionCalls atomic.Int32
 	waiting        chan struct{}
 }
 
-func (p *blockingReadinessControlPlane) Readiness(ctx context.Context, feed, destination string) (api.ConsumerReadiness, error) {
-	if p.readinessCalls.Add(1) > 1 {
+func (p *blockingAdmissionControlPlane) ClaimBatch(ctx context.Context, source api.InstallationID, feed, destination string, limit int) (api.ClaimBatchResponse, error) {
+	if p.admissionCalls.Add(1) > 1 {
 		close(p.waiting)
 		<-ctx.Done()
-		return api.ConsumerReadiness{}, ctx.Err()
+		return api.ClaimBatchResponse{}, ctx.Err()
 	}
-	return p.fakeCP.Readiness(ctx, feed, destination)
+	return p.poolControlPlane.ClaimBatch(ctx, source, feed, destination, limit)
 }
 
 func TestPoolCancellationJoinsOutstandingAdmission(t *testing.T) {
 	body := []byte("payload")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(body) }))
 	defer server.Close()
-	cp := &blockingReadinessControlPlane{poolControlPlane: poolControlPlane{total: 1, acked: make(chan int, 4)}, waiting: make(chan struct{})}
+	cp := &blockingAdmissionControlPlane{poolControlPlane: poolControlPlane{total: 1, acked: make(chan int, 4)}, waiting: make(chan struct{})}
 	writer, err := sink.NewFile(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

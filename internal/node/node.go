@@ -68,6 +68,8 @@ type Node struct {
 }
 
 type RunOnceResult struct {
+	fatal         error
+	accepted      map[int]bool
 	Seen          int
 	Progressed    int
 	RetryAfterSec *int
@@ -76,6 +78,7 @@ type RunOnceResult struct {
 type claimResult struct {
 	streamDone    bool
 	streamObjects int
+	acked         bool
 	parked        bool
 	retryDownload bool
 	deliveryID    int
@@ -164,6 +167,10 @@ func (n *Node) claimDeliveries(ctx context.Context, source api.InstallationID, l
 	claimBatch, err := n.cp.ClaimBatch(ctx, source, n.cfg.FeedAlias, n.cfg.DestinationAlias, limit)
 	if err != nil {
 		n.logOperation("claim", "error", failureReason(err), 0)
+		var protocol api.ProtocolError
+		if errors.As(err, &protocol) {
+			return nil, RunOnceResult{fatal: err}
+		}
 		return nil, RunOnceResult{RetryAfterSec: apiRetryAfter(err)}
 	}
 	if len(claimBatch.Claims) > limit {
@@ -413,6 +420,7 @@ func (n *Node) ackCompletedBatch(ctx context.Context, source api.InstallationID,
 	if len(requests) == 0 {
 		return RunOnceResult{}
 	}
+	started := time.Now()
 	batch, err := n.cp.AckBatch(ctx, source, n.cfg.DestinationAlias, requests)
 	if err != nil {
 		n.logOperation("ack", "error", failureReason(err), 0)
@@ -422,6 +430,12 @@ func (n *Node) ackCompletedBatch(ctx context.Context, source api.InstallationID,
 		n.logOperation("ack", "error", reasonProcessing, 0)
 		return RunOnceResult{}
 	}
+	accepted := make(map[int]bool, len(batch.Deliveries))
+	ids := make([]int, 0, len(batch.Deliveries))
+	for _, delivery := range batch.Deliveries {
+		ids = append(ids, delivery.ID)
+	}
+	n.logger.Info("siphon_ack_accepted", "delivery_ids", ids, "batch_objects", len(requests), "elapsed_ms", float64(time.Since(started).Microseconds())/1000)
 	progressed := 0
 	retryAfter := maxBatchRetryAfter(batch.Errors)
 	for _, delivery := range batch.Deliveries {
@@ -430,12 +444,13 @@ func (n *Node) ackCompletedBatch(ctx context.Context, source api.InstallationID,
 			continue
 		}
 		n.logOperation("ack", "success", "", delivery.ID)
+		accepted[delivery.ID] = true
 		progressed++
 	}
 	for _, itemError := range batch.Errors {
 		n.logOperation("ack", "error", batchFailureReason(itemError), itemError.DeliveryID)
 	}
-	return RunOnceResult{Progressed: progressed, RetryAfterSec: retryAfter}
+	return RunOnceResult{Progressed: progressed, RetryAfterSec: retryAfter, accepted: accepted}
 }
 
 func (n *Node) rejectOwned(ctx context.Context, source api.InstallationID, deliveryID int, claimToken string, err error) {

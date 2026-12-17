@@ -40,6 +40,21 @@ func (n *Node) runBatch(ctx context.Context, jobs []transfer, completed chan<- c
 	networkDone := func() { release.Do(func() { completed <- claimResult{streamDone: true, streamObjects: reserved} }) }
 	defer networkDone()
 	for attempt := 0; len(jobs) > 0; attempt++ {
+		live := make([]transfer, 0, len(jobs))
+		for _, job := range jobs {
+			if !time.Now().Before(job.grant.ExpiresAt) {
+				id := claimedDeliveryID(job.claim)
+				n.logOperation("grant", "error", reasonExpired, id)
+				after := defaultRetryAfterSec
+				completed <- claimResult{deliveryID: id, retryAfterSec: &after}
+			} else {
+				live = append(live, job)
+			}
+		}
+		jobs = live
+		if len(jobs) == 0 {
+			return
+		}
 		receiver, err := n.batchAttempt(ctx, jobs, completed, acks, credits, networkDone)
 		retryJobs := []transfer{}
 		failures := []claimResult{}

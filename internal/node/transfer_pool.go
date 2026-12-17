@@ -9,6 +9,8 @@ import (
 
 type transferPool struct {
 	batch, negotiated           bool
+	refreshDiscovery            bool
+	partialAvailability         bool
 	streams                     int
 	objectLimit, networkObjects int
 	ready                       []transfer
@@ -54,21 +56,18 @@ func (p *transferPool) free() int {
 func (p *transferPool) schedule() {
 	p.dispatchReady()
 	if p.granting == nil && len(p.awaitingGrants) > 0 && p.canGrant() && !time.Now().Before(p.backoffUntil) {
-		claims := p.awaitingGrants[0]
-		count := len(claims)
+		var claims []api.ClaimedDelivery
 		if p.batch {
-			count = p.grantLimit(claims)
-		}
-		p.awaitingGrants[0] = claims[count:]
-		claims = claims[:count]
-		if len(p.awaitingGrants[0]) == 0 {
+			claims = p.takeReadyClaims()
+		} else {
+			claims = p.awaitingGrants[0]
 			p.awaitingGrants = p.awaitingGrants[1:]
 		}
 		p.granting = p.node.startGrants(p.admission, p.source, claims)
 	}
 	if p.claiming == nil && p.canClaim() && !time.Now().Before(p.nextPoll) {
 		p.stopWait()
-		p.claiming = p.node.startAdmission(p.admission, p.source, p.activeIDs, min(p.node.cfg.BatchSize, p.free()))
+		p.claiming = p.node.startAdmission(p.admission, p.source, p.activeIDs, min(p.node.cfg.BatchSize, p.free()), p.source == "" || p.queueEmpty || p.refreshDiscovery)
 	}
 }
 
@@ -99,7 +98,9 @@ func (p *transferPool) admit(outcome admissionResult) error {
 			p.awaitingGrants = append(p.awaitingGrants, outcome.claims)
 		}
 	}
-	p.queueEmpty = outcome.result.Seen == 0
+	p.refreshDiscovery = false
+	p.partialAvailability = outcome.result.Seen > 0 && outcome.requested > 0 && outcome.result.Seen < outcome.requested
+	p.queueEmpty = outcome.result.Seen == 0 || p.partialAvailability
 	p.backoff(outcome.result.RetryAfterSec)
 	if p.queueEmpty {
 		p.nextPoll = later(p.backoffUntil, time.Now().Add(p.node.cfg.PollInterval))
@@ -154,11 +155,16 @@ func (p *transferPool) complete(item claimResult) {
 	}
 	p.active--
 	delete(p.activeIDs, item.deliveryID)
+	if item.acked && p.partialAvailability {
+		p.queueEmpty = false
+		p.partialAvailability = false
+	}
 	p.backoff(item.retryAfterSec)
 }
 
 func (p *transferPool) backoff(after *int) {
 	if after != nil {
+		p.refreshDiscovery = true
 		p.backoffUntil = later(p.backoffUntil, time.Now().Add(withJitter(retryAfterDuration(after))))
 	}
 	if !p.queueEmpty {
@@ -203,6 +209,7 @@ func (p *transferPool) waited(err error) {
 	p.waitCancel()
 	p.waitResult = nil
 	if err == nil {
+		p.refreshDiscovery = true
 		p.queueEmpty = false
 		p.nextPoll = p.backoffUntil
 		return
@@ -249,7 +256,7 @@ func (p *transferPool) canClaim() bool {
 // It owns bounded client capacity, never server credits, and removes a Grant
 // round trip from the refill path without building an expiring prefetch queue.
 func (p *transferPool) grantLimit(claims []api.ClaimedDelivery) int {
-	limit := min(len(claims), p.objectLimit, p.node.cfg.DownloadBatchSize)
+	limit := min(len(claims), p.objectLimit, p.node.cfg.BatchSize)
 	available := min(p.node.cfg.PrefetchBytes, p.node.cfg.SpoolMaxBytes) - p.downloadBytes
 	var bytes int64
 	count := 0
