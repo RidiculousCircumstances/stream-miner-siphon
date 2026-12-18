@@ -36,6 +36,7 @@ const (
 
 type mutation interface {
 	stage() Stage
+	scope() mutationScope
 	apply(*sql.Tx) error
 }
 type writeRequest struct {
@@ -46,6 +47,7 @@ type writeRequest struct {
 }
 type groupWriter struct {
 	queue     chan writeRequest
+	slots     chan struct{}
 	done      chan struct{}
 	submit    sync.RWMutex
 	closed    bool
@@ -55,17 +57,24 @@ type groupWriter struct {
 }
 
 func (j *Journal) startWriter(o Options) {
-	j.writer = &groupWriter{queue: make(chan writeRequest, QueueLimit), done: make(chan struct{}), options: o}
+	j.writer = &groupWriter{queue: make(chan writeRequest, QueueLimit), slots: make(chan struct{}, QueueLimit), done: make(chan struct{}), options: o}
 	go j.writeLoop()
 }
 func (j *Journal) write(ctx context.Context, op mutation) error {
+	arrived := time.Now()
 	w := j.writer
 	w.submit.RLock()
 	defer w.submit.RUnlock()
 	if w.closed {
 		return sql.ErrConnDone
 	}
-	request := writeRequest{ctx: ctx, op: op, arrived: time.Now(), result: make(chan error, 1)}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case w.slots <- struct{}{}:
+	}
+	defer func() { <-w.slots }()
+	request := writeRequest{ctx: ctx, op: op, arrived: arrived, result: make(chan error, 1)}
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
@@ -96,12 +105,12 @@ func (j *Journal) writeLoop() {
 	defer j.refreshDiagnostics()
 	ticker := time.NewTicker(diagnosticInterval)
 	defer ticker.Stop()
-	var next *writeRequest
+	pending := make([]writeRequest, 0, QueueLimit)
 	for {
 		var first writeRequest
-		if next != nil {
-			first = *next
-			next = nil
+		if len(pending) > 0 {
+			first = pending[0]
+			pending = pending[1:]
 		} else {
 			select {
 			case <-ticker.C:
@@ -115,46 +124,7 @@ func (j *Journal) writeLoop() {
 			}
 		}
 		batch := []writeRequest{first}
-		remaining := time.Until(first.arrived.Add(w.options.MaxWait))
-		if first.op.stage() == StageMaintenance {
-			remaining = 0
-		}
-		if remaining < 0 {
-			remaining = 0
-		}
-		timer := time.NewTimer(remaining)
-	collect:
-		for first.op.stage() != StageDelete && len(batch) < w.options.BatchSize {
-			select {
-			case r, ok := <-w.queue:
-				if !ok {
-					break collect
-				}
-				if r.op.stage() != first.op.stage() {
-					next = &r
-					break collect
-				}
-				batch = append(batch, r)
-			default:
-				if remaining <= 0 {
-					break collect
-				}
-				select {
-				case r, ok := <-w.queue:
-					if !ok {
-						break collect
-					}
-					if r.op.stage() != first.op.stage() {
-						next = &r
-						break collect
-					}
-					batch = append(batch, r)
-				case <-timer.C:
-					break collect
-				}
-			}
-		}
-		timer.Stop()
+		batch, pending = w.collect(batch, pending)
 		j.commitGroup(batch)
 		select {
 		case <-ticker.C:
@@ -163,6 +133,7 @@ func (j *Journal) writeLoop() {
 		}
 	}
 }
+
 func (j *Journal) commitGroup(batch []writeRequest) {
 	errorsByItem := make([]error, len(batch))
 	started := time.Now()

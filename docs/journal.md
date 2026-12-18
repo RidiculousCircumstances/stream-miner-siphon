@@ -110,8 +110,11 @@ Existing CF2633 databases open without resetting either table.
 
 Local `journal_batch_size` / `SIPHON_JOURNAL_BATCH_SIZE` accepts 1–32, default 8.
 Local `journal_max_wait_ms` / `SIPHON_JOURNAL_MAX_WAIT_MS` accepts 0–10, default 2.
-They remain local settings when managed runtime config refreshes. The queue is
-bounded at 64 requests, plus one active group and one deferred request. A partial
+They remain local settings when managed runtime config refreshes. A shared admission semaphore bounds queued, deferred and active mutations
+together at 64 requests. Compatible ready operations may pass other stages
+only for independent installation/delivery keys; per-record order and
+installation-retirement barriers are preserved. Existing confirmed ACK groups
+remain indivisible. A partial
 group flushes at the first request's deadline; it never waits indefinitely for
 work that is not arriving. Zero wait drains already ready compatible mutations.
 Confirmed ACK groups use their existing bounded size (at most 32) immediately.

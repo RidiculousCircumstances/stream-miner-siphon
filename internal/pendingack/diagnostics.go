@@ -95,7 +95,7 @@ func (j *Journal) Snapshot() Diagnostics {
 	defer j.statusMu.Unlock()
 	s := j.status
 	if j.writer != nil {
-		s.QueueDepth = len(j.writer.queue)
+		s.QueueDepth = len(j.writer.slots)
 		s.QueueLimit = QueueLimit
 		s.BatchSize = j.writer.options.BatchSize
 		s.MaxWaitMilliseconds = float64(j.writer.options.MaxWait) / float64(time.Millisecond)
