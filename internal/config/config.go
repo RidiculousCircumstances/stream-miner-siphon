@@ -26,6 +26,7 @@ const (
 	DefaultDownloadConcurrency        = 4
 	MaxDownloadConcurrency            = 32
 	MaxDownloadBatchSize              = 32
+	MaxPrefetchCount                  = 64
 	DefaultPrefetchCount              = 32
 	DefaultPrefetchBytes        int64 = 32 * 1024 * 1024
 	MaxPrefetchBytes            int64 = 64 * 1024 * 1024
@@ -391,8 +392,8 @@ func (c Config) validateRuntime(errs *[]error) {
 	if c.DownloadBatchSize < 0 || c.DownloadBatchSize > MaxDownloadBatchSize {
 		*errs = append(*errs, fmt.Errorf("download_batch_size must be between 0 and 32"))
 	}
-	if c.DownloadBatchSize > 0 && (c.PrefetchCount < c.DownloadBatchSize || c.PrefetchCount > MaxDownloadBatchSize || c.PrefetchBytes < 1 || c.PrefetchBytes > MaxPrefetchBytes) {
-		*errs = append(*errs, fmt.Errorf("batch prefetch requires bounded count up to 32 and bytes up to 64 MiB"))
+	if c.DownloadBatchSize > 0 && (c.PrefetchCount < c.DownloadBatchSize || c.PrefetchCount > MaxPrefetchCount || c.PrefetchBytes < 1 || c.PrefetchBytes > MaxPrefetchBytes) {
+		*errs = append(*errs, fmt.Errorf("batch prefetch requires bounded count up to %d and bytes up to 64 MiB", MaxPrefetchCount))
 	}
 	if c.DownloadConcurrency < 1 || c.DownloadConcurrency > MaxDownloadConcurrency {
 		*errs = append(*errs, fmt.Errorf("download_concurrency must be between 1 and %d", MaxDownloadConcurrency))

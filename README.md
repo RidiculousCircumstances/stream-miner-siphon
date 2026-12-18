@@ -438,13 +438,17 @@ or ACK. The node retries only unfinished objects and retains earlier verified
 completions; a partially received object is not rejected as a checksum failure
 merely because the framed transport ended.
 
-`prefetch_count` defaults to 32 and bounds prepared plus downloading objects,
-independently of HTTP stream and sink concurrency. It must be at least the group
-size and at most 32. `prefetch_bytes` defaults to 33554432 bytes and may be at
-most 67108864; the body reservations share this limit. Each HTTP group contains
-at most 32 raw objects and 32 MiB. At most 32 additional durable completions
-await ACK. These local settings remain in force after managed config refresh;
-the managed download concurrency and spool limits still apply.
+`prefetch_count` defaults to 32 and bounds all owned delivery IDs through
+prepared work, downloading, durable sink completion and confirmed ACK/local
+journal deletion. It must be at least the group size and at most 64. Negotiated
+object credits and bounded lookahead may lower the effective window; increasing
+this count does not raise server source/global or subscription inflight limits.
+`prefetch_bytes` defaults to 33554432 bytes and may be at most 67108864; body
+reservations share this limit and the managed spool limit. Each HTTP group still
+contains at most 32 raw objects and 32 MiB. Durable completions continue to own
+ID slots after their body reservation is returned. These local settings remain
+in force after managed config refresh; managed download concurrency and spool
+limits still apply.
 
 File and HTTP sinks support grouped raw objects. Directory archives and large
 objects retain their individual download path; Range and S3 storage behavior
