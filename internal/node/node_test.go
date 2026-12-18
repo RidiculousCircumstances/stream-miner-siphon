@@ -525,6 +525,7 @@ func newTestNodeWithSpool(
 		t.Fatal(err)
 	}
 	cfg := config.Config{
+		JournalBatchSize: config.DefaultJournalBatchSize, JournalMaxWaitMillis: config.DefaultJournalMaxWaitMillis,
 		ControlPlaneURL:     "https://cp.example.com",
 		DataPlaneURL:        "https://dp.example.com",
 		ConsumerToken:       "token",

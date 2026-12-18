@@ -20,10 +20,10 @@ func (n *Node) reclaimPendingAck(ctx context.Context, record pendingack.Record) 
 		// grant response. The recorded token must still prove ownership.
 	} else {
 		n.logOperation("claim", "success", "", record.DeliveryID)
-		record.ClaimToken = claim.ClaimToken
-		if err := n.journal.UpdateClaimToken(record.InstallationID, record.DeliveryID, claim.ClaimToken); err != nil {
+		if err := n.journal.ReplaceClaimToken(ctx, record, claim.ClaimToken); err != nil {
 			return n.recoverableClaimFailure(record.DeliveryID, "ack", err)
 		}
+		record.ClaimToken = claim.ClaimToken
 	}
 	if err := n.refreshPendingGrant(ctx, record); err != nil {
 		return n.recoverableClaimFailure(record.DeliveryID, "grant", err)
@@ -31,7 +31,7 @@ func (n *Node) reclaimPendingAck(ctx context.Context, record pendingack.Record) 
 	if err := n.cp.Ack(ctx, record.InstallationID, record.DeliveryID, record.DestinationAlias, record.ClaimToken, record.ExternalRef); err != nil {
 		return n.recoverableClaimFailure(record.DeliveryID, "ack", err)
 	}
-	if err := n.journal.Delete(record.InstallationID, record.DeliveryID); err != nil {
+	if err := n.journal.DeleteAcknowledged(ctx, []pendingack.Acknowledged{{InstallationID: record.InstallationID, DeliveryID: record.DeliveryID, ClaimToken: record.ClaimToken, DestinationAlias: record.DestinationAlias}})[0]; err != nil {
 		return n.recoverableClaimFailure(record.DeliveryID, "ack", err)
 	}
 	n.logOperation("ack", "success", "", record.DeliveryID)

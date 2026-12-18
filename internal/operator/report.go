@@ -13,6 +13,7 @@ import (
 	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/health"
 	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/install"
 	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/observation"
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/pendingack"
 	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/state"
 )
 
@@ -34,9 +35,11 @@ type Snapshot struct {
 }
 
 type Diagnostic struct {
-	Health    health.Snapshot `json:"health"`
-	FreeBytes *uint64         `json:"output_free_bytes,omitempty"`
-	Problem   string          `json:"problem,omitempty"`
+	Journal      *pendingack.Diagnostics `json:"journal,omitempty"`
+	JournalError string                  `json:"journal_error,omitempty"`
+	Health       health.Snapshot         `json:"health"`
+	FreeBytes    *uint64                 `json:"output_free_bytes,omitempty"`
+	Problem      string                  `json:"problem,omitempty"`
 }
 
 func Observe(status install.ServiceStatus, cfg config.Config, installed bool) Snapshot {

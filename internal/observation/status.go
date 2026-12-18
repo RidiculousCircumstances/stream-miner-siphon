@@ -14,6 +14,7 @@ import (
 
 	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/config"
 	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/durablefs"
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/pendingack"
 )
 
 const limit = 96
@@ -30,14 +31,15 @@ type Delivery struct {
 }
 
 type Snapshot struct {
-	UpdatedAt     time.Time         `json:"updated_at"`
-	Applied       config.LocalPaths `json:"applied"`
-	Sink          string            `json:"sink"`
-	ConfigVersion int               `json:"config_version"`
-	Connection    string            `json:"connection"`
-	PID           int               `json:"pid"`
-	LastAccepted  time.Time         `json:"last_accepted"`
-	Deliveries    []Delivery        `json:"deliveries"`
+	Journal       *pendingack.Diagnostics `json:"journal,omitempty"`
+	UpdatedAt     time.Time               `json:"updated_at"`
+	Applied       config.LocalPaths       `json:"applied"`
+	Sink          string                  `json:"sink"`
+	ConfigVersion int                     `json:"config_version"`
+	Connection    string                  `json:"connection"`
+	PID           int                     `json:"pid"`
+	LastAccepted  time.Time               `json:"last_accepted"`
+	Deliveries    []Delivery              `json:"deliveries"`
 }
 
 type Observer struct {
@@ -126,6 +128,17 @@ type Handler struct {
 }
 
 func (h Handler) Handle(ctx context.Context, rec slog.Record) error {
+	if rec.Message == "siphon_journal" {
+		rec.Attrs(func(a slog.Attr) bool {
+			if d, ok := a.Value.Any().(pendingack.Diagnostics); ok {
+				h.Observer.mu.Lock()
+				h.Observer.state.Journal = &d
+				h.Observer.mu.Unlock()
+			}
+			return true
+		})
+	}
+
 	if rec.Message == "siphon_event" || rec.Message == "siphon_delivery" {
 		h.Observer.record(rec)
 	}

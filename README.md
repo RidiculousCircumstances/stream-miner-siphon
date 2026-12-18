@@ -487,6 +487,16 @@ latency, deadlines, disk capacity and memory.
 - Deterministic payload validation failures and non-retryable sink refusals are
   rejected with the active claim token.
 
+## Journal batching and disk pressure
+
+The existing WAL/FULL journal commits compatible sink intents and pending ACKs
+in bounded groups. Confirmed ACK records are deleted together with exact-claim
+fencing; an old response cannot delete a replacement attempt. New Claims pause
+under row/WAL/free-space pressure while recorded obligations continue recovery.
+`doctor --details` and local runtime status expose sampled counts, ages, file
+sizes, admission and transaction histograms. See [journal recovery and tuning](docs/journal.md)
+for thresholds, latency definitions and the two local batching settings.
+
 ## Source identity and configured-platform recovery
 
 Siphon requires Export consumer protocol3, including the explicit Dataset `format` in download grants. It discovers `installation_id` through

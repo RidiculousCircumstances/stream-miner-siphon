@@ -35,6 +35,11 @@ func loadSettings(configPath, envPath string) (config.Config, error) {
 
 func diagnose(ctx context.Context, local config.Config, source health.Source) (operator.Diagnostic, error) {
 	out := operator.Diagnostic{FreeBytes: operator.FreeBytes(local.FileDir)}
+	if snapshot, err := pendingack.InspectInSpoolDir(ctx, local.SpoolDir); err != nil {
+		out.JournalError = err.Error()
+	} else {
+		out.Journal = &snapshot
+	}
 	cfg, _, err := fetchRuntimeConfig(ctx, local, false)
 	if err != nil {
 		out.Problem = connectionProblem(err)

@@ -19,18 +19,22 @@ const (
 	SinkHTTP      = "http"
 	SinkDirectory = "directory"
 
-	DefaultMaxObjectSizeBytes        = int64(1024 * 1024 * 1024)
-	DefaultSpoolMaxBytes             = int64(10 * 1024 * 1024 * 1024)
-	DefaultDownloadConcurrency       = 4
-	MaxDownloadConcurrency           = 32
-	MaxDownloadBatchSize             = 32
-	DefaultPrefetchCount             = 32
-	DefaultPrefetchBytes       int64 = 32 * 1024 * 1024
-	MaxPrefetchBytes           int64 = 64 * 1024 * 1024
+	DefaultMaxObjectSizeBytes         = int64(1024 * 1024 * 1024)
+	DefaultSpoolMaxBytes              = int64(10 * 1024 * 1024 * 1024)
+	DefaultJournalBatchSize           = 8
+	DefaultJournalMaxWaitMillis       = 2
+	DefaultDownloadConcurrency        = 4
+	MaxDownloadConcurrency            = 32
+	MaxDownloadBatchSize              = 32
+	DefaultPrefetchCount              = 32
+	DefaultPrefetchBytes        int64 = 32 * 1024 * 1024
+	MaxPrefetchBytes            int64 = 64 * 1024 * 1024
 )
 
 type Config struct {
-	Layout layout.Settings `yaml:"directory_layout"`
+	JournalBatchSize     int             `yaml:"journal_batch_size"`
+	JournalMaxWaitMillis int             `yaml:"journal_max_wait_ms"`
+	Layout               layout.Settings `yaml:"directory_layout"`
 
 	ControlPlaneURL     string        `yaml:"control_plane_url"`
 	DataPlaneURL        string        `yaml:"data_plane_url"`
@@ -62,7 +66,9 @@ type Config struct {
 }
 
 type fileConfig struct {
-	Layout layout.Settings `yaml:"directory_layout"`
+	JournalBatchSize     *int            `yaml:"journal_batch_size"`
+	JournalMaxWaitMillis *int            `yaml:"journal_max_wait_ms"`
+	Layout               layout.Settings `yaml:"directory_layout"`
 
 	ControlPlaneURL        string `yaml:"control_plane_url"`
 	DataPlaneURL           string `yaml:"data_plane_url"`
@@ -124,6 +130,7 @@ func LoadLocal(path string) (Config, error) {
 
 func defaults() Config {
 	return Config{
+		JournalBatchSize: DefaultJournalBatchSize, JournalMaxWaitMillis: DefaultJournalMaxWaitMillis,
 		ConsumerAlias:       "unknown",
 		StatePath:           "/var/lib/stream-miner/siphon/node-state.json",
 		Sink:                SinkFile,
@@ -197,6 +204,12 @@ func mergeFile(cfg *Config, path string) error {
 	if parsed.SpoolMaxBytes != nil {
 		cfg.SpoolMaxBytes = *parsed.SpoolMaxBytes
 	}
+	if parsed.JournalBatchSize != nil {
+		cfg.JournalBatchSize = *parsed.JournalBatchSize
+	}
+	if parsed.JournalMaxWaitMillis != nil {
+		cfg.JournalMaxWaitMillis = *parsed.JournalMaxWaitMillis
+	}
 	if parsed.BatchSize != nil {
 		cfg.BatchSize = *parsed.BatchSize
 	}
@@ -267,6 +280,13 @@ func mergeEnv(cfg *Config, lookup func(string) string) error {
 	if err := envInt(lookup, "SIPHON_DOWNLOAD_CONCURRENCY", &cfg.DownloadConcurrency); err != nil {
 		return err
 	}
+	if err := envInt(lookup, "SIPHON_JOURNAL_BATCH_SIZE", &cfg.JournalBatchSize); err != nil {
+		return err
+	}
+	if err := envInt(lookup, "SIPHON_JOURNAL_MAX_WAIT_MS", &cfg.JournalMaxWaitMillis); err != nil {
+		return err
+	}
+
 	if err := envSeconds(lookup, "SIPHON_POLL_INTERVAL_SEC", &cfg.PollInterval); err != nil {
 		return err
 	}
@@ -365,6 +385,9 @@ func (c Config) validateRuntime(errs *[]error) {
 	positiveInt64(errs, "max_object_size_bytes", c.MaxObjectSizeBytes)
 	positiveInt64(errs, "spool_max_bytes", c.SpoolMaxBytes)
 	positiveInt(errs, "batch_size", c.BatchSize)
+	if c.JournalBatchSize < 1 || c.JournalBatchSize > 32 || c.JournalMaxWaitMillis < 0 || c.JournalMaxWaitMillis > 10 {
+		*errs = append(*errs, fmt.Errorf("journal_batch_size must be 1..32; journal_max_wait_ms must be 0..10"))
+	}
 	if c.DownloadBatchSize < 0 || c.DownloadBatchSize > MaxDownloadBatchSize {
 		*errs = append(*errs, fmt.Errorf("download_batch_size must be between 0 and 32"))
 	}

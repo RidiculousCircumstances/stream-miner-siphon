@@ -97,6 +97,7 @@ func (n *Node) RunForever(ctx context.Context) error {
 	pool := newTransferPool(n, ctx)
 	defer pool.close(ctx)
 	for ctx.Err() == nil {
+		n.observeJournal()
 		pool.schedule()
 		timer := time.NewTimer(pool.delay())
 		select {

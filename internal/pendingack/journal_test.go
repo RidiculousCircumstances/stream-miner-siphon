@@ -1,6 +1,7 @@
 package pendingack
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -18,7 +19,7 @@ func TestJournalPersistsPendingAckLifecycle(t *testing.T) {
 	if err := journal.Upsert(record); err != nil {
 		t.Fatal(err)
 	}
-	if err := journal.MarkAttempt(testInstallation, 1, "2026-06-02T00:00:00Z"); err != nil {
+	if err := journal.MarkAttempt(context.Background(), record, "2026-06-02T00:00:00Z"); err != nil {
 		t.Fatal(err)
 	}
 	rows, err := journal.List(testInstallation, "orders", "warehouse-main", 10)
@@ -28,7 +29,7 @@ func TestJournalPersistsPendingAckLifecycle(t *testing.T) {
 	if len(rows) != 1 || rows[0].AttemptCount != 1 || rows[0].ExternalRef == nil {
 		t.Fatalf("unexpected rows: %+v", rows)
 	}
-	if err := journal.UpdateClaimToken(testInstallation, 1, "new-claim"); err != nil {
+	if err := journal.ReplaceClaimToken(context.Background(), record, "new-claim"); err != nil {
 		t.Fatal(err)
 	}
 	rows, err = journal.List(testInstallation, "orders", "warehouse-main", 10)
@@ -38,7 +39,7 @@ func TestJournalPersistsPendingAckLifecycle(t *testing.T) {
 	if rows[0].ClaimToken != "new-claim" {
 		t.Fatalf("expected updated claim token, got %q", rows[0].ClaimToken)
 	}
-	if err := journal.Delete(testInstallation, 1); err != nil {
+	if err := journal.DeleteAcknowledged(context.Background(), []Acknowledged{{testInstallation, 1, "new-claim", "warehouse-main"}})[0]; err != nil {
 		t.Fatal(err)
 	}
 	count, err := journal.Count()
@@ -237,7 +238,7 @@ func TestCheckSettledBlocksOutputMovesWhileDeliveryNeedsRecovery(t *testing.T) {
 	if err := CheckSettled(dir); err == nil {
 		t.Fatal("ignored a pending acknowledgement")
 	}
-	if err := journal.Delete(source, 1); err != nil {
+	if err := journal.DeleteAcknowledged(context.Background(), []Acknowledged{{source, 1, "claim-fixture", "destination"}})[0]; err != nil {
 		t.Fatal(err)
 	}
 	if err := CheckSettled(dir); err != nil {

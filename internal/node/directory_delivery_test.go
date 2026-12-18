@@ -46,7 +46,7 @@ func TestDirectoryDeliverySkipsArchiveSpoolAndReplaysPendingAck(t *testing.T) {
 	consumer.cfg.Sink = config.SinkDirectory
 	result, err := consumer.RunOnce(context.Background())
 	if err != nil || result.Progressed != 1 || len(cp.ackRequests) != 0 {
-		t.Fatalf("directory processing: %+v %v", result, err)
+		t.Fatalf("directory processing: %+v %v journal=%s", result, err, consumer.journal.Snapshot().LastWriteError)
 	}
 	target := filepath.Join(output, string(testInstallation), "orders", "no-source", "1-bundle", "result")
 	actual, err := os.ReadFile(target)

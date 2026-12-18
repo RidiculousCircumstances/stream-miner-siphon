@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -506,7 +507,7 @@ func buildDependencies(cfg config.Config) (
 	if err != nil {
 		return nil, nil, nil, nil, nil, err
 	}
-	journal, err := pendingack.OpenInSpoolDir(cfg.SpoolDir)
+	journal, err := pendingack.OpenWithOptions(filepath.Join(cfg.SpoolDir, pendingack.Filename), pendingack.Options{BatchSize: cfg.JournalBatchSize, MaxWait: time.Duration(cfg.JournalMaxWaitMillis) * time.Millisecond})
 	if err != nil {
 		return nil, nil, nil, nil, nil, err
 	}

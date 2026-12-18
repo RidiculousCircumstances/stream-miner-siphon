@@ -22,9 +22,9 @@ type DataPlane interface {
 	Readiness(ctx context.Context) (api.SourceIdentity, error)
 }
 
-func localChecks(cfg config.Config) (map[string]health.CheckState, int, int) {
+func localChecks(ctx context.Context, cfg config.Config) (map[string]health.CheckState, int, int) {
 	checks := map[string]health.CheckState{"spool": directoryCheck(cfg.SpoolDir)}
-	journal, pendingAckCount, pendingSinkAttemptCount := pendingAckJournalCheck(cfg.SpoolDir)
+	journal, pendingAckCount, pendingSinkAttemptCount := pendingAckJournalCheck(ctx, cfg.SpoolDir)
 	checks["pending_ack_journal"] = journal
 	if cfg.Sink == config.SinkDirectory && (cfg.Layout.Configured() || cfg.Layout.Shared()) {
 		if err := sink.CheckDirectoryLayout(cfg.FileDir, cfg.Layout); err != nil {
@@ -43,10 +43,11 @@ func localChecks(cfg config.Config) (map[string]health.CheckState, int, int) {
 }
 
 func Disconnected(cfg config.Config, source health.Source) health.Snapshot {
+	ctx := context.Background()
 	if cfg.Layout.Configured() {
 		cfg.Sink = config.SinkDirectory
 	}
-	checks, pendingAck, pendingSink := localChecks(cfg)
+	checks, pendingAck, pendingSink := localChecks(ctx, cfg)
 	checks["control_plane"], checks["data_plane"] = health.CheckFailed, health.CheckUnknown
 	return health.SnapshotFromChecks(source, checks).
 		WithPendingAckCount(pendingAck).
@@ -54,7 +55,7 @@ func Disconnected(cfg config.Config, source health.Source) health.Snapshot {
 }
 
 func Check(ctx context.Context, cfg config.Config, cp ControlPlane, dp DataPlane, source health.Source) (health.Snapshot, error) {
-	checks, pendingAckCount, pendingSinkAttemptCount := localChecks(cfg)
+	checks, pendingAckCount, pendingSinkAttemptCount := localChecks(ctx, cfg)
 	cpReady, cpErr := cp.Readiness(ctx, cfg.FeedAlias, cfg.DestinationAlias)
 	if cpErr != nil {
 		checks["control_plane"] = health.CheckFailed
@@ -97,23 +98,13 @@ func directoryCheck(path string) health.CheckState {
 	return health.CheckOK
 }
 
-func pendingAckJournalCheck(spoolDir string) (health.CheckState, int, int) {
-	journal, err := pendingack.OpenInSpoolDir(spoolDir)
+func pendingAckJournalCheck(ctx context.Context, spoolDir string) (health.CheckState, int, int) {
+	snapshot, err := pendingack.InspectInSpoolDir(ctx, spoolDir)
 	if err != nil {
 		return health.CheckFailed, 0, 0
 	}
-	defer journal.Close()
-	if err := journal.EnsureWritable(); err != nil {
-		return health.CheckFailed, 0, 0
-	}
-	count, err := journal.Count()
-	if err != nil {
-		return health.CheckFailed, 0, 0
-	}
-	sinkAttemptCount, err := journal.SinkAttemptCount()
-	if err != nil {
-		return health.CheckFailed, 0, 0
-	}
+	count, sinkAttemptCount := snapshot.Pending, snapshot.SinkAttempts
+
 	if count > 0 || sinkAttemptCount > 0 {
 		return health.CheckWarning, count, sinkAttemptCount
 	}

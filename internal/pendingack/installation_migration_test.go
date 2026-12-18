@@ -1,6 +1,7 @@
 package pendingack
 
 import (
+	"context"
 	"database/sql"
 	"path/filepath"
 	"testing"
@@ -87,7 +88,7 @@ func TestInstallationScopedDeleteKeepsSameDeliveryFromAnotherSource(t *testing.T
 			t.Fatal(err)
 		}
 	}
-	if err := journal.Delete(testInstallation, 1); err != nil {
+	if err := journal.DeleteAcknowledged(context.Background(), []Acknowledged{{testInstallation, 1, "claim-a", "warehouse-main"}})[0]; err != nil {
 		t.Fatal(err)
 	}
 	rows, err := journal.List(second.InstallationID, "orders", "warehouse-main", 10)

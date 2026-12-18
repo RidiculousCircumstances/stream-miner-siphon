@@ -1,15 +1,18 @@
 package pendingack
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/api"
+	"github.com/RidiculousCircumstances/stream-miner-siphon/internal/state"
 
 	_ "modernc.org/sqlite"
 )
@@ -36,8 +39,15 @@ type Record struct {
 }
 
 type Journal struct {
-	db   *sql.DB
-	path string
+	db              *sql.DB
+	path            string
+	writer          *groupWriter
+	needsWriteProbe bool
+	release         func() error
+	statusMu        sync.Mutex
+	status          Diagnostics
+	policy          admissionPolicy
+	freeSpace       func(string) (uint64, error)
 }
 
 func OpenInSpoolDir(spoolDir string) (*Journal, error) {
@@ -69,7 +79,12 @@ func CheckSettled(spoolDir string) error {
 	return nil
 }
 
-func Open(path string) (*Journal, error) {
+func Open(path string) (*Journal, error) { return OpenWithOptions(path, DefaultOptions()) }
+
+func OpenWithOptions(path string, options Options) (*Journal, error) {
+	if err := options.validate(); err != nil {
+		return nil, err
+	}
 	if path == "" {
 		return nil, fmt.Errorf("pending ack journal path is required")
 	}
@@ -79,12 +94,27 @@ func Open(path string) (*Journal, error) {
 	if err := chmodJournalDir(filepath.Dir(path)); err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", path)
+	release, err := state.AcquireRuntime(path)
+	if err != nil {
+		return nil, err
+	}
+	opened := false
+	defer func() {
+		if !opened {
+			_ = release()
+		}
+	}()
+	uri := url.URL{Scheme: "file", Path: filepath.ToSlash(path)}
+	params := url.Values{}
+	params.Add("_pragma", "synchronous(FULL)")
+	params.Add("_pragma", "busy_timeout(5000)")
+	uri.RawQuery = params.Encode()
+	db, err := sql.Open("sqlite", uri.String())
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	journal := &Journal{db: db, path: path}
+	journal := &Journal{db: db, path: path, freeSpace: diskFree, policy: defaultAdmissionPolicy(), release: release}
 	if err := journal.ensureSchema(); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -93,6 +123,9 @@ func Open(path string) (*Journal, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	journal.refreshDiagnostics()
+	journal.startWriter(options)
+	opened = true
 	return journal, nil
 }
 
@@ -100,7 +133,7 @@ func (j *Journal) Close() error {
 	if j == nil || j.db == nil {
 		return nil
 	}
-	return j.db.Close()
+	return j.closeWriter()
 }
 
 func (j *Journal) EnsureWritable() error {
@@ -157,136 +190,25 @@ LIMIT ?`, installationID, feedAlias, destinationAlias, limit)
 }
 
 func (j *Journal) Upsert(record Record) error {
-	if err := record.InstallationID.Validate(); err != nil {
-		return err
-	}
-	_, err := j.db.Exec(pendingAckUpsertSQL,
-		record.InstallationID,
-		record.DeliveryID,
-		record.IdempotencyKey,
-		record.FeedAlias,
-		record.DestinationAlias,
-		nullableInt(record.DatasetID),
-		record.DatasetName,
-		record.SHA256,
-		record.SizeBytes,
-		nullableString(record.ExternalRef),
-		record.ClaimToken,
-		record.CreatedAt,
-		nullableString(record.LastAttemptAt),
-		record.AttemptCount,
-	)
-	if err != nil {
-		return err
-	}
-	return j.protectFiles()
+	return j.write(context.Background(), putPending{record})
 }
 
 func (j *Journal) BeginSinkAttempt(record Record) error {
-	if err := record.InstallationID.Validate(); err != nil {
-		return err
-	}
-	result, err := j.db.Exec(`
-INSERT INTO sink_attempt (
-  installation_id,
-  delivery_id,
-  idempotency_key,
-  feed_alias,
-  destination_alias,
-  dataset_id,
-  dataset_name,
-  sha256,
-  size_bytes,
-  claim_token,
-  created_at,
-  last_attempt_at,
-  attempt_count
-)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT(installation_id, delivery_id) DO UPDATE SET
-  claim_token = excluded.claim_token,
-  last_attempt_at = excluded.created_at,
-  attempt_count = sink_attempt.attempt_count + 1
-WHERE sink_attempt.idempotency_key = excluded.idempotency_key
-  AND sink_attempt.feed_alias = excluded.feed_alias
-  AND sink_attempt.destination_alias = excluded.destination_alias
-  AND sink_attempt.dataset_id IS excluded.dataset_id
-  AND sink_attempt.dataset_name = excluded.dataset_name
-  AND sink_attempt.sha256 = excluded.sha256
-  AND sink_attempt.size_bytes = excluded.size_bytes`,
-		record.InstallationID,
-		record.DeliveryID,
-		record.IdempotencyKey,
-		record.FeedAlias,
-		record.DestinationAlias,
-		nullableInt(record.DatasetID),
-		record.DatasetName,
-		record.SHA256,
-		record.SizeBytes,
-		record.ClaimToken,
-		record.CreatedAt,
-		nullableString(record.LastAttemptAt),
-		record.AttemptCount,
-	)
-	if err != nil {
-		return err
-	}
-	changed, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if changed == 0 {
-		return ErrSinkAttemptConflict
-	}
-	return j.protectFiles()
+	return j.BeginSinkAttemptContext(context.Background(), record)
+}
+func (j *Journal) BeginSinkAttemptContext(ctx context.Context, record Record) error {
+	return j.write(ctx, beginSink{record})
 }
 
 func (j *Journal) CompleteSinkAttempt(record Record) error {
-	if err := record.InstallationID.Validate(); err != nil {
-		return err
-	}
-	tx, err := j.db.Begin()
-	if err != nil {
-		return err
-	}
-	if _, err := tx.Exec(pendingAckUpsertSQL,
-		record.InstallationID,
-		record.DeliveryID,
-		record.IdempotencyKey,
-		record.FeedAlias,
-		record.DestinationAlias,
-		nullableInt(record.DatasetID),
-		record.DatasetName,
-		record.SHA256,
-		record.SizeBytes,
-		nullableString(record.ExternalRef),
-		record.ClaimToken,
-		record.CreatedAt,
-		nullableString(record.LastAttemptAt),
-		record.AttemptCount,
-	); err != nil {
-		_ = tx.Rollback()
-		return err
-	}
-	if _, err := tx.Exec(`DELETE FROM sink_attempt WHERE installation_id = ? AND delivery_id = ?`, record.InstallationID, record.DeliveryID); err != nil {
-		_ = tx.Rollback()
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	return j.protectFiles()
+	return j.CompleteSinkAttemptContext(context.Background(), record)
+}
+func (j *Journal) CompleteSinkAttemptContext(ctx context.Context, record Record) error {
+	return j.write(ctx, completeSink{record})
 }
 
-func (j *Journal) DeleteSinkAttempt(installationID api.InstallationID, deliveryID int) error {
-	if err := installationID.Validate(); err != nil {
-		return err
-	}
-	_, err := j.db.Exec(`DELETE FROM sink_attempt WHERE installation_id = ? AND delivery_id = ?`, installationID, deliveryID)
-	if err != nil {
-		return err
-	}
-	return j.protectFiles()
+func (j *Journal) DeleteSinkAttempt(ctx context.Context, record Record) error {
+	return j.write(ctx, deleteSink{record})
 }
 
 const pendingAckUpsertSQL = `
@@ -316,44 +238,22 @@ ON CONFLICT(installation_id, delivery_id) DO UPDATE SET
   sha256 = excluded.sha256,
   size_bytes = excluded.size_bytes,
   external_ref = excluded.external_ref,
-  claim_token = excluded.claim_token`
+  claim_token = excluded.claim_token
+WHERE pending_ack.idempotency_key = excluded.idempotency_key
+ AND pending_ack.feed_alias = excluded.feed_alias
+ AND pending_ack.destination_alias = excluded.destination_alias
+ AND pending_ack.dataset_id IS excluded.dataset_id
+ AND pending_ack.dataset_name = excluded.dataset_name
+ AND pending_ack.sha256 = excluded.sha256
+ AND pending_ack.size_bytes = excluded.size_bytes
+ AND pending_ack.claim_token = excluded.claim_token
+ AND pending_ack.external_ref IS excluded.external_ref`
 
-func (j *Journal) MarkAttempt(installationID api.InstallationID, deliveryID int, attemptedAt string) error {
-	if err := installationID.Validate(); err != nil {
-		return err
-	}
-	_, err := j.db.Exec(
-		`UPDATE pending_ack SET last_attempt_at = ?, attempt_count = attempt_count + 1 WHERE installation_id = ? AND delivery_id = ?`,
-		attemptedAt,
-		installationID,
-		deliveryID,
-	)
-	if err != nil {
-		return err
-	}
-	return j.protectFiles()
+func (j *Journal) MarkAttempt(ctx context.Context, record Record, at string) error {
+	return j.write(ctx, markAttempt{record, at})
 }
-
-func (j *Journal) UpdateClaimToken(installationID api.InstallationID, deliveryID int, claimToken string) error {
-	if err := installationID.Validate(); err != nil {
-		return err
-	}
-	_, err := j.db.Exec(`UPDATE pending_ack SET claim_token = ? WHERE installation_id = ? AND delivery_id = ?`, claimToken, installationID, deliveryID)
-	if err != nil {
-		return err
-	}
-	return j.protectFiles()
-}
-
-func (j *Journal) Delete(installationID api.InstallationID, deliveryID int) error {
-	if err := installationID.Validate(); err != nil {
-		return err
-	}
-	_, err := j.db.Exec(`DELETE FROM pending_ack WHERE installation_id = ? AND delivery_id = ?`, installationID, deliveryID)
-	if err != nil {
-		return err
-	}
-	return j.protectFiles()
+func (j *Journal) ReplaceClaimToken(ctx context.Context, record Record, token string) error {
+	return j.write(ctx, updateToken{record, token})
 }
 
 func (j *Journal) Count() (int, error) {
@@ -407,8 +307,12 @@ func (j *Journal) ensureSchema() error {
 	if _, err := j.db.Exec(`PRAGMA busy_timeout=5000`); err != nil {
 		return err
 	}
-	if _, err := j.db.Exec(`PRAGMA journal_mode=WAL`); err != nil {
+	var mode string
+	if err := j.db.QueryRow(`PRAGMA journal_mode=WAL`).Scan(&mode); err != nil {
 		return err
+	}
+	if mode != "wal" {
+		return fmt.Errorf("journal requires WAL, got %s", mode)
 	}
 	tx, err := j.db.Begin()
 	if err != nil {
@@ -509,30 +413,9 @@ CREATE TABLE IF NOT EXISTS sink_attempt (
 // RetireOtherInstallations runs only after successful authenticated source discovery.
 // It removes local pending metadata, never payload or sink files.
 func (j *Journal) RetireOtherInstallations(installationID api.InstallationID) (int64, error) {
-	if err := installationID.Validate(); err != nil {
-		return 0, err
-	}
-	tx, err := j.db.Begin()
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback()
-	var retired int64
-	for _, table := range []string{"pending_ack", "sink_attempt"} {
-		result, err := tx.Exec("DELETE FROM "+table+" WHERE installation_id <> ?", installationID)
-		if err != nil {
-			return 0, err
-		}
-		count, err := result.RowsAffected()
-		if err != nil {
-			return 0, err
-		}
-		retired += count
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
-	}
-	return retired, j.protectFiles()
+	var count int64
+	err := j.write(context.Background(), retireOld{installationID, &count})
+	return count, err
 }
 
 func (j *Journal) protectFiles() error {

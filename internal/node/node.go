@@ -58,13 +58,14 @@ type DataPlane interface {
 }
 
 type Node struct {
-	cfg     config.Config
-	cp      ControlPlane
-	dp      DataPlane
-	sink    sink.Sink
-	spool   *spool.Spool
-	journal *pendingack.Journal
-	logger  *slog.Logger
+	cfg               config.Config
+	cp                ControlPlane
+	dp                DataPlane
+	sink              sink.Sink
+	spool             *spool.Spool
+	journal           *pendingack.Journal
+	logger            *slog.Logger
+	lastJournalSample time.Time
 }
 
 type RunOnceResult struct {
@@ -105,11 +106,14 @@ func New(
 	if logger == nil {
 		logger = slog.Default()
 	}
+	journal.SetAdmissionBudget(cfg.PrefetchCount, admissionBodyBudget(cfg))
 	return &Node{cfg: cfg, cp: cp, dp: dp, sink: sink, spool: spool, journal: journal, logger: logger}, nil
 }
 
 func (n *Node) Close() error {
-	return errors.Join(n.sink.Close(), n.journal.Close())
+	err := errors.Join(n.sink.Close(), n.journal.Close())
+	n.logger.Info("siphon_journal", "journal", n.journal.Snapshot())
+	return err
 }
 
 func (n *Node) preparePoll(ctx context.Context, expected api.InstallationID, active map[int]bool) (api.InstallationID, RunOnceResult, error) {
@@ -164,6 +168,11 @@ func (n *Node) claimTransfers(ctx context.Context, source api.InstallationID, li
 }
 
 func (n *Node) claimDeliveries(ctx context.Context, source api.InstallationID, limit int) ([]api.ClaimedDelivery, RunOnceResult) {
+	if err := n.journal.AllowClaim(); err != nil {
+		n.logger.Warn("siphon_event", "operation", "claim", "outcome", "error", "reason", reasonPendingAckJournal)
+		after := defaultRetryAfterSec
+		return nil, RunOnceResult{RetryAfterSec: &after}
+	}
 	claimBatch, err := n.cp.ClaimBatch(ctx, source, n.cfg.FeedAlias, n.cfg.DestinationAlias, limit)
 	if err != nil {
 		n.logOperation("claim", "error", failureReason(err), 0)
@@ -285,14 +294,14 @@ func (n *Node) processClaim(ctx context.Context, source api.InstallationID, clai
 	)
 	n.logger.Info("siphon_delivery", "operation", "transfer", "installation", string(source),
 		"delivery_id", deliveryID, "dataset", envelope.DatasetName, "size_bytes", grant.SizeBytes)
-	externalRef, err := n.writeDelivery(ctx, *envelope, grant, func() error { return n.journal.BeginSinkAttempt(pendingRecord) })
+	externalRef, err := n.writeDelivery(ctx, *envelope, grant, func() error { return n.journal.BeginSinkAttemptContext(ctx, pendingRecord) })
 	if err != nil {
 		var sinkErr sink.Error
 		if (errors.As(err, &sinkErr) && !sinkErr.Retryable) || isPayloadValidation(err) {
 			if cleanupErr := n.forgetPublication(source, deliveryID); cleanupErr != nil {
 				return n.recoverableClaimFailure(deliveryID, "sink_write", cleanupErr)
 			}
-			if deleteErr := n.journal.DeleteSinkAttempt(source, deliveryID); deleteErr != nil {
+			if deleteErr := n.journal.DeleteSinkAttempt(ctx, pendingRecord); deleteErr != nil {
 				return n.recoverableClaimFailure(deliveryID, "ack", deleteErr)
 			}
 			n.logger.Error("export delivery sink rejected payload", "delivery_id", deliveryID, "reason", failureReason(err))
@@ -304,7 +313,7 @@ func (n *Node) processClaim(ctx context.Context, source api.InstallationID, clai
 		return result
 	}
 	pendingRecord.ExternalRef = stringPtr(externalRef)
-	if err := n.journal.CompleteSinkAttempt(pendingRecord); err != nil {
+	if err := n.journal.CompleteSinkAttemptContext(ctx, pendingRecord); err != nil {
 		return n.recoverableClaimFailure(deliveryID, "ack", err)
 	}
 	n.logger.Info("siphon_delivery", "operation", "persisted", "installation", string(source),
@@ -353,7 +362,7 @@ func (n *Node) flushPendingAcks(ctx context.Context, source api.InstallationID, 
 		if err := n.forgetPublication(source, record.DeliveryID); err != nil {
 			return RunOnceResult{}, err
 		}
-		if err := n.journal.MarkAttempt(source, record.DeliveryID, now); err != nil {
+		if err := n.journal.MarkAttempt(ctx, record, now); err != nil {
 			return RunOnceResult{}, err
 		}
 	}
@@ -387,16 +396,10 @@ func (n *Node) ackPendingRecordsBatch(ctx context.Context, source api.Installati
 		n.logOperation("ack", "error", reasonProcessing, 0)
 		return RunOnceResult{}
 	}
-	progressed := 0
+	accepted := n.deleteAccepted(ctx, source, requests, batch.Deliveries)
+	progressed := len(accepted)
 	retryAfter := maxBatchRetryAfter(batch.Errors)
-	for _, delivery := range batch.Deliveries {
-		if err := n.journal.Delete(source, delivery.ID); err != nil {
-			n.logOperation("ack", "error", failureReason(err), delivery.ID)
-			continue
-		}
-		n.logOperation("ack", "success", "", delivery.ID)
-		progressed++
-	}
+
 	recordsByID := map[int]pendingack.Record{}
 	for _, record := range records {
 		recordsByID[record.DeliveryID] = record
@@ -436,17 +439,10 @@ func (n *Node) ackCompletedBatch(ctx context.Context, source api.InstallationID,
 		ids = append(ids, delivery.ID)
 	}
 	n.logger.Info("siphon_ack_accepted", "delivery_ids", ids, "batch_objects", len(requests), "elapsed_ms", float64(time.Since(started).Microseconds())/1000)
-	progressed := 0
+	accepted = n.deleteAccepted(ctx, source, requests, batch.Deliveries)
+	progressed := len(accepted)
 	retryAfter := maxBatchRetryAfter(batch.Errors)
-	for _, delivery := range batch.Deliveries {
-		if err := n.journal.Delete(source, delivery.ID); err != nil {
-			n.logOperation("ack", "error", failureReason(err), delivery.ID)
-			continue
-		}
-		n.logOperation("ack", "success", "", delivery.ID)
-		accepted[delivery.ID] = true
-		progressed++
-	}
+
 	for _, itemError := range batch.Errors {
 		n.logOperation("ack", "error", batchFailureReason(itemError), itemError.DeliveryID)
 	}
@@ -575,7 +571,7 @@ func failureReason(err error) string {
 	if isPayloadValidation(err) {
 		return reasonChecksum
 	}
-	if errors.Is(err, pendingack.ErrSinkAttemptConflict) {
+	if errors.Is(err, pendingack.ErrSinkAttemptConflict) || errors.Is(err, pendingack.ErrStaleRecord) {
 		return reasonConflict
 	}
 	var capacity spool.CapacityError

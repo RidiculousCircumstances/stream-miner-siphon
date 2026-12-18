@@ -54,6 +54,7 @@ func TestLoadRejectsInvalidScalar(t *testing.T) {
 
 func TestApplyRemoteConfigKeepsLocalSinkEndpoint(t *testing.T) {
 	local := Config{
+		JournalBatchSize: 16, JournalMaxWaitMillis: 5,
 		ControlPlaneURL: "https://cp.example.com",
 		SpoolDir:        "/tmp/spool",
 		FileDir:         "/tmp/output",
@@ -89,6 +90,9 @@ func TestApplyRemoteConfigKeepsLocalSinkEndpoint(t *testing.T) {
 	if cfg.ConsumerToken != "runtime-token" || cfg.FeedAlias != "orders" || cfg.DestinationAlias != "main" {
 		t.Fatalf("remote route/token was not applied: %+v", cfg)
 	}
+	if cfg.JournalBatchSize != 16 || cfg.JournalMaxWaitMillis != 5 {
+		t.Fatalf("remote config replaced local journal settings: %d/%d", cfg.JournalBatchSize, cfg.JournalMaxWaitMillis)
+	}
 	if cfg.HTTPSinkURL != "https://local-sink.example.com/datasets" {
 		t.Fatalf("remote config must not replace local sink URL, got %q", cfg.HTTPSinkURL)
 	}
@@ -99,6 +103,7 @@ func TestApplyRemoteConfigKeepsLocalSinkEndpoint(t *testing.T) {
 
 func TestValidateEnrollmentRequiresBootstrapTokenOnly(t *testing.T) {
 	cfg := Config{
+		JournalBatchSize: DefaultJournalBatchSize, JournalMaxWaitMillis: DefaultJournalMaxWaitMillis,
 		ControlPlaneURL:     "https://cp.example.com",
 		EnrollmentToken:     "enroll-token",
 		StatePath:           filepath.Join(t.TempDir(), "node-state.json"),
@@ -128,5 +133,37 @@ func clearEnv(t *testing.T) {
 	}
 	for _, name := range names {
 		t.Setenv(name, "")
+	}
+}
+
+func TestJournalLocalSettingsAndUnboundedValueRejection(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("SIPHON_JOURNAL_BATCH_SIZE", "16")
+	t.Setenv("SIPHON_JOURNAL_MAX_WAIT_MS", "5")
+	c, err := LoadLocal("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.JournalBatchSize != 16 || c.JournalMaxWaitMillis != 5 {
+		t.Fatalf("local journal settings %d/%d", c.JournalBatchSize, c.JournalMaxWaitMillis)
+	}
+	c.ControlPlaneURL = "https://cp.example.com"
+	c.DataPlaneURL = "https://dp.example.com"
+	c.ConsumerToken = "token"
+	c.FeedAlias = "feed"
+	c.DestinationAlias = "target"
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []int{0, 33} {
+		c.JournalBatchSize = v
+		if err := c.Validate(); err == nil {
+			t.Fatalf("unbounded group %d accepted", v)
+		}
+	}
+	c.JournalBatchSize = 8
+	c.JournalMaxWaitMillis = 11
+	if err := c.Validate(); err == nil {
+		t.Fatal("unbounded wait accepted")
 	}
 }
