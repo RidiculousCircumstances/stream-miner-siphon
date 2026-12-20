@@ -84,9 +84,7 @@ func (r *batchReceiver) Open(id int) (io.Writer, error) {
 	}
 	reader, writer := io.Pipe()
 	r.writers[id] = writer
-	child := *r.node
-	child.dp = &objectPlane{DataPlane: r.node.dp, reader: reader}
-	child.sink = boundedSpoolSink{Spooled: spooled, credits: r.sinkCredits}
+	child := r.node.batchObjectNode(reader, spooled, r.sinkCredits)
 	r.wait.Add(1)
 	go func() {
 		defer r.wait.Done()
@@ -102,6 +100,16 @@ func (r *batchReceiver) Open(id int) (io.Writer, error) {
 	}()
 	return writer, nil
 }
+
+func (n *Node) batchObjectNode(reader *io.PipeReader, spooled sink.Spooled, credits chan struct{}) Node {
+	return Node{
+		cfg: n.cfg, cp: n.cp,
+		dp:    &objectPlane{DataPlane: n.dp, reader: reader},
+		sink:  boundedSpoolSink{Spooled: spooled, credits: credits},
+		spool: n.spool, journal: n.journal, logger: n.logger,
+	}
+}
+
 func (r *batchReceiver) Complete(id int) error {
 	r.terminal[id] = true
 	r.verified++
