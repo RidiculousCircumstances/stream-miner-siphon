@@ -76,7 +76,9 @@ not preserve writes performed after that backup.
 `make verify` runs tests, vet, race and the host build. A C compiler is required
 for race checks; shipped binaries remain `CGO_ENABLED=0`. The Go toolchain is
 pinned in `go.mod`. `make build-release VERSION=... COMMIT=<full-sha>` produces
-the four binaries with embedded source and linker provenance. `tools/release-manifest` rejects
+the four binaries with embedded source and linker provenance. Use `DIST_DIR`
+to place local qualification artifacts outside the checkout, and pass that same
+directory to the manifest tool with `--dist`. `tools/release-manifest` rejects
 wrong architectures, dirty sources, mismatched linker versions or toolchains.
 
 The tag workflow verifies source and binaries, retains the binary set as an
