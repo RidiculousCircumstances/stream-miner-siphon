@@ -36,6 +36,12 @@ manifest's tagged image with `docker buildx imagetools inspect` and compare its
 reported digest with `image_digest` before deployment. A `docker pull` by the
 digest selects the matching architecture from that index.
 
+The Dockerfile pins both builder and runtime indexes by digest. Its runtime is
+Alpine 3.24, whose main repository is supported through June 2028 according to the
+[Alpine release policy](https://alpinelinux.org/releases/). The former Alpine 3.20
+base passed its regular support end in April 2026. Base-image changes still
+require container qualification; a newer base alone does not establish security.
+
 ## Coordinate the platform and client update
 
 1. Stop publication and plan a maintenance window covering Control Plane, Data
