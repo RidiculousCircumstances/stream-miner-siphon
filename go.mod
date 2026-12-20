@@ -2,7 +2,7 @@ module github.com/RidiculousCircumstances/stream-miner-siphon
 
 go 1.26.0
 
-toolchain go1.26.11
+toolchain go1.26.12
 
 require (
 	charm.land/bubbles/v2 v2.0.0

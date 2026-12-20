@@ -12,6 +12,11 @@ The node is intentionally separate from the Stream Miner platform repository.
 It does not import platform Python code and communicates only through the public
 Control Plane consumer API and Export Data Plane API.
 
+This source line requires Consumer protocol 3 and download batch 2. Upgrade it
+together with the matching Stream Miner platform; v0.2.0 clients use Consumer 2.
+See [release verification and coordinated upgrade](docs/release.md) before
+replacing an existing service or choosing a container digest.
+
 ## Support Shape
 
 V1 is a Control Plane managed node:

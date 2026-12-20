@@ -1,13 +1,15 @@
-FROM golang:1.26.11-alpine AS build
+FROM --platform=$BUILDPLATFORM golang:1.26.12-alpine AS build
 
 ARG VERSION=0.1.0-dev
 ARG COMMIT=unknown
+ARG TARGETOS
+ARG TARGETARCH
 
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 go build \
+RUN GOOS=${TARGETOS} GOARCH=${TARGETARCH} CGO_ENABLED=0 go build \
     -ldflags "-s -w -X main.version=${VERSION}+${COMMIT}" \
     -o /out/stream-miner-siphon \
     ./cmd/stream-miner-siphon
